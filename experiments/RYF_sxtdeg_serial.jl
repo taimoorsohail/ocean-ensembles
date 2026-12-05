@@ -201,14 +201,15 @@ catch err
     @warn "CUDA could not be loaded. GPU memory diagnostics/reclaiming will be skipped." exception=(err, catch_backtrace())
 end
 
-const data_path = expanduser("/home/tsohail/uom/ocean-ensembles/data/")
+# Input data folder. DATA_PATH lets the same script run on another machine (for example Gadi).
+const data_path = get(ENV, "DATA_PATH", "/home/tsohail/uom/ocean-ensembles/data/")
 # One folder per run (RYF_control, member01, ...). Closed yearly output files and every
 # `checkpoint_archive_stride`-th checkpoint are moved to Mediaflux by analysis/storage_watcher.sh.
 const run_name = get(ENV, "RUN_NAME", "RYF_control")
 const output_root = get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs")
 const output_path = joinpath(output_root, run_name) * "/"
 mkpath(output_path)
-const figdir = expanduser("/home/tsohail/uom/ocean-ensembles/figures/")
+const figdir = get(ENV, "FIG_DIR", "/home/tsohail/uom/ocean-ensembles/figures/")
 
 # Cells per degree: 6 for the ⅙° control, 12 for the distributed 1/12° run
 const cells_per_degree = parse(Int, get(ENV, "CELLS_PER_DEGREE", "6"))
@@ -684,7 +685,8 @@ end
 # end
 
 
-const spike_log_dir = "/data/gpfs/projects/punim2499/taimoor/claude-notes"
+# Folder for the CFL spike and hotspot logs (NOTES_DIR on other machines).
+const spike_log_dir = get(ENV, "NOTES_DIR", "/data/gpfs/projects/punim2499/taimoor/claude-notes")
 
 """
     add_spike_logger!(simulation; interval=10, threshold=0.6, max_cells=20)
@@ -1006,7 +1008,7 @@ function add_progress_callback!(simulation; callback_iteration_interval = callba
                 line = @sprintf("day %.3f it %d Δt %s hcfl %.2f at (i,j,k)=(%d,%d,%d) lon %.2f lat %.2f z %.1f m u %.2f v %.2f\n",
                                 sim.model.clock.time / 86400, iteration, prettytime(sim.Δt), val * sim.Δt, i, j, k, λ, φ, z, uu, vv)
                 @info "CFL hotspot: " * line
-                open(io -> write(io, line), "/data/gpfs/projects/punim2499/taimoor/claude-notes/cfl_hotspots.log", "a")
+                open(io -> write(io, line), joinpath(spike_log_dir, "cfl_hotspots.log"), "a")
             catch err
                 @warn "CFL hotspot location failed" err
             end
