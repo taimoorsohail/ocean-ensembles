@@ -227,7 +227,17 @@ callback_iteration_interval = 100
 # so a run of this setup never picks up a checkpoint made on a different grid.
 default_checkpoint_prefix = "RYF_sxtdeg_omip_checkpoint"
 
-checkpoint_superprefix(prefix) = prefix * "_iteration"
+# When the run is split across several GPUs, each GPU writes its own checkpoint file with
+# "_rank<number>" in the name (for example RYF_sxtdeg_omip_checkpoint_rank1_iteration4320.jld2).
+# Each GPU must look for its own file, so the rank number is added to the name here.
+function checkpoint_rank_tag()
+    isdefined(Main, :MPI) || return ""
+    MPI.Initialized() || return ""
+    MPI.Comm_size(MPI.COMM_WORLD) > 1 || return ""
+    return "_rank" * string(MPI.Comm_rank(MPI.COMM_WORLD))
+end
+
+checkpoint_superprefix(prefix) = prefix * checkpoint_rank_tag() * "_iteration"
 
 function checkpoint_iteration(filepath, prefix)
     filename = basename(filepath)
