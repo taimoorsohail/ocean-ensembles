@@ -1180,8 +1180,11 @@ function build_simulation(arch, run_id;
     # Grid-scaled biharmonic viscosity ν = Az²/λ on momentum only, as Simone's OMIP code
     # (`νhb`, used there at 1/2° and ORCA1). Added 2026-11-11 to damp the unphysical shelf and
     # strait jets (Labrador, Bering, Torres, Yangtze) that blew the run up; stability number ≈ 32Δt/λ.
+    # For sensitivity tests (2026-12-08, coastal grid-scale noise) the damping time can be changed with
+    # MOMENTUM_BIHARMONIC_DAYS (default 40 days; 0 removes the momentum biharmonic altogether).
+    momentum_biharmonic_days = parse(Float64, get(ENV, "MOMENTUM_BIHARMONIC_DAYS", string(biharmonic_timescale / days)))
     biharmonic_closure = HorizontalScalarBiharmonicDiffusivity(ν=νhb, discrete_form=true,
-                                                               parameters=biharmonic_timescale)
+                                                               parameters=momentum_biharmonic_days * days)
     # Grid-scaled biharmonic diffusivity κ = Az²/λ on T and S only (2026-11-11). Damps one-cell salt
     # anomalies (e-folding ~1 step at 45 min for λ = 10 days) that otherwise run away in near-neutral,
     # strongly downwelling columns on steep slopes (Weddell polynya at the Filchner front, Labrador),
@@ -1189,7 +1192,9 @@ function build_simulation(arch, run_id;
     tracer_biharmonic_closure = HorizontalScalarBiharmonicDiffusivity(κ=(T=νhb, S=νhb, e=0), discrete_form=true,
                                                                       parameters=tracer_biharmonic_timescale)
     # Tracer biharmonic removed 2026-11-12 (as Simone's 1/4°): along-level mixing was suspected of the 200–1000 m warming drift.
-    closure = (catke_closure, background_closure, river_closure, biharmonic_closure)
+    closure = momentum_biharmonic_days > 0 ? (catke_closure, background_closure, river_closure, biharmonic_closure) :
+                                             (catke_closure, background_closure, river_closure)
+    @info "Momentum biharmonic viscosity" damping_days=momentum_biharmonic_days
 
     @info "Defining free surface"
     # 400 substeps (was 220, then 300): barotropic Courant ≈0.58 at Δt=45min, ≈0.39 at 30min (Ross Sea worst cell).
@@ -1197,7 +1202,12 @@ function build_simulation(arch, run_id;
     # avid=false uses fully explicit vertical advection
     vertical_discretization = avid ? AdaptiveVerticallyImplicitDiscretization(cfl=1) : ExplicitTimeDiscretization()
     @info "Vertical advection" avid vertical_discretization
-    momentum_advection = WENOVectorInvariant(time_discretization = vertical_discretization)
+    # Next to land and the sea floor WENO falls back to a lower-order upwind scheme; the lowest order it may use
+    # is minimum_buffer_upwind_order (1 by default). MOMENTUM_BUFFER_ORDER changes it for sensitivity tests.
+    momentum_buffer_order = parse(Int, get(ENV, "MOMENTUM_BUFFER_ORDER", "1"))
+    momentum_advection = WENOVectorInvariant(time_discretization = vertical_discretization,
+                                             minimum_buffer_upwind_order = momentum_buffer_order)
+    @info "Momentum advection" momentum_buffer_order
     # minimum_buffer_upwind_order=3 (Simone's default) since 2026-11-12; it was 1 (monotone 1st-order upwind
     # next to land/seabed, against coastal overshoots such as S = 61 at the Amazon mouth) but suspected of the drift.
     # S back to 1 on 2026-11-13 (run 30): with 3, S spiked to 52-62 / -6 in the bottom cell of the Amazon and Congo mouths.

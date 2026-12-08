@@ -69,10 +69,45 @@ run_member() {   # run_member <member number> <gpu index>
     done
 }
 
-gpu=0
+# Keep the 7-day queue full: when an IAF_hold job starts, it submits the next one at once, so one hold is always
+# waiting and building up priority (Spartan lets only 1 pending 7-day job per user do that, and runs at most 2).
+# mkdir succeeds only once, so only one of the job's nodes submits.
+if [[ "$(squeue -h -j $HOLD -o %j)" == IAF_hold* ]] && mkdir $LOGS/successor_of_$HOLD 2>/dev/null; then
+    if ls -d $ROOT/outputs/IAF_m* | while read d; do [ -e $d/DONE ] || echo $d; done | grep -q .; then   # members left to run
+        id=$(sbatch --parsable -J IAF_hold_auto --export=PLAN=auto $ROOT/experiments/iaf/iaf_hold_job.sh)
+        echo "$(date '+%F %T') hold $HOLD started; submitted the next 7-day hold $id" | tee -a $LOGS/hold_queue.log
+    fi
+fi
+
+# Members given on the command line: a pending chain job is cancelled; one whose chain job is running is skipped
+members=()
 for n in "$@"; do
     m=$(printf 'IAF_m%02d' $n)
-    squeue -h -u $USER -n $m -o %i | grep -q . && { echo "$m has a queued or running chain job; cancel it first"; exit 1; }
+    if squeue -h -u $USER -n $m -t RUNNING,CONFIGURING,COMPLETING -o %i | grep -q .; then
+        echo "$m is running in the 4-hour chain; skipped"; continue
+    fi
+    for j in $(squeue -h -u $USER -n $m -t PENDING -o %i); do scancel $j && echo "$m: cancelled pending chain job $j"; done
+    members+=($n)
+done
+# Fill every GPU: members that are free (free_members.sh) are claimed, the least advanced first. The lock stops
+# the two nodes of a hold (or two holds) from claiming the same member; the claim line in chain.log marks it busy.
+ngpus=$(nvidia-smi -L | wc -l)
+if [ ${#members[@]} -lt $ngpus ]; then
+    exec 9>$LOGS/claim.lock; flock 9
+    for n in $(bash $ROOT/experiments/iaf/free_members.sh); do
+        [ ${#members[@]} -ge $ngpus ] && break
+        [[ " ${members[*]} " == *" $n "* ]] && continue
+        m=$(printf 'IAF_m%02d' $n)
+        for j in $(squeue -h -u $USER -n $m -t PENDING -o %i); do scancel $j && echo "$m: cancelled pending chain job $j"; done
+        echo "$(date '+%F %T') [hold $HOLD $(hostname -s)] member claimed by this hold" | tee -a $ROOT/outputs/$m/chain.log
+        members+=($n)
+    done
+    flock -u 9; exec 9>&-
+fi
+echo "$(date) hold $HOLD on $(hostname -s): $ngpus GPUs, members ${members[*]:-none}"
+
+gpu=0
+for n in "${members[@]}"; do
     run_member $n $gpu &
     gpu=$((gpu + 1))
     sleep 90   # stagger the starts so the members do not read the same files at the same moment
