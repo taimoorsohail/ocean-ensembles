@@ -2,7 +2,7 @@
 #PBS -P v46
 #PBS -q copyq
 #PBS -l ncpus=1
-#PBS -l mem=8GB
+#PBS -l mem=16GB
 #PBS -l walltime=10:00:00
 #PBS -l storage=scratch/v46+gdata/e14
 #PBS -l wd
@@ -89,10 +89,26 @@ for rundir in $SC/outputs/*/; do
     # 2. Finished .jld2 output files (not checkpoints)
     # latitude-transport files (latitude_transports.jl, small) stay on disk for analysis
     outs=(); for f in $rundir*_run[0-9]*.jld2; do [[ $(basename $f) == *checkpoint* || $(basename $f) == latitude_transports* ]] || outs+=($f); done
+    closed=()
     for f in "${outs[@]}"; do
         s=$(stem_of $f); p=$(part_of $f); r=$(run_of $f); newer=0
         for g in "${outs[@]}"; do [ "$(stem_of $g)" = "$s" ] && [ "$(part_of $g)" -gt "$p" ] && newer=1; done
-        { [ $newer = 1 ] || [ "$r" -lt "$max_run" ]; } || continue
+        { [ $newer = 1 ] || [ "$r" -lt "$max_run" ]; } && closed+=($f)
+    done
+    # IAF members: post-process the finished files on Gadi first, as Spartan's storage_watcher.sh does (area and
+    # zonal means, annual and seasonal maps, and the ensemble's running statistics, which Spartan fetches with
+    # analysis/ensemble/sync_from_gadi.sh). Only files that were post-processed are uploaded and deleted.
+    processed=""
+    if [[ $run == IAF_m* ]] && [ ${#closed[@]} -gt 0 ]; then
+        (cd $GD/gadi-ensembles/experiments/submission_scripts && \
+         ENSEMBLE_MACHINE=gadi ENSEMBLE_ROOT=$GD/gadi-ensembles ENSEMBLE_OUTPUTS=$SC/outputs ENSEMBLE_POSTPROCESSED=$SC/postprocessed \
+         julia --project $GD/gadi-ensembles/analysis/postprocess_chunk.jl $SC/postprocessed/$run "${closed[@]}") > $A/last_postprocess.txt 2>&1
+        processed=$(grep '^POSTPROCESSED ' $A/last_postprocess.txt | cut -d' ' -f2-)
+    fi
+    for f in "${closed[@]}"; do
+        if [[ $run == IAF_m* ]] && ! grep -qxF "$f" <<< "$processed"; then
+            log "$run: post-processing failed for $(basename $f) (see $A/last_postprocess.txt); kept on Gadi"; continue
+        fi
         upload_verified $mf/raw $f && rm -f $f && log "$run: $(basename $f) on Mediaflux; deleted on Gadi"
     done
 

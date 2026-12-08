@@ -56,6 +56,12 @@ trap 'rm -rf "$LOCKDIR"' EXIT
 
 module load unimelb-mf-clients Julia/1.12.6 > /dev/null 2>&1
 
+# Ensemble statistics: fetch what Gadi made for its members, merge it, and finalize the dates every member
+# has passed (analysis/ensemble/; finalizing also runs after each post-processing call below)
+bash "$ROOT/analysis/ensemble/sync_from_gadi.sh" >> "$PIPE/ensemble.log" 2>&1
+(cd "$ENVDIR" && julia --project -e "include(\"$ROOT/analysis/ensemble/EnsembleToolkit.jl\"); using .EnsembleToolkit;
+     println(\"merged \", merge_incoming!(), \" incoming, finalized \", finalize!(), \" dates\")") >> "$PIPE/ensemble.log" 2>&1
+
 # Size of an asset in Mediaflux (empty if missing)
 mf_size() {
     aterm --app exec asset.get :id "path=$1" :xpath -ename size content/size 2>/dev/null | grep -o '"[0-9]*"' | tr -d '"'
@@ -134,5 +140,12 @@ if [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
     echo "$(date '+%F %T') only ${free_gb} GB free" > "$PIPE/LOW_DISK"
 else
     rm -f "$PIPE/LOW_DISK"
+fi
+# Ensemble diagnostic figures and report (figures/ensemble/), once a day
+REPORT=$ROOT/figures/ensemble/report.md
+if [ ! -e "$REPORT" ] || [ -n "$(find "$REPORT" -mmin +1200)" ]; then
+    (cd /data/gpfs/projects/punim2499/taimoor && julia --project=ocean-ensembles/experiments/submission_scripts \
+        "$ROOT/analysis/ensemble/ensemble_diagnostics.jl") > "$PIPE/ensemble_diagnostics.txt" 2>&1 \
+        && log "ensemble diagnostics updated" || log "ensemble diagnostics failed (see ensemble_diagnostics.txt)"
 fi
 log "pass done, ${free_gb} GB free"

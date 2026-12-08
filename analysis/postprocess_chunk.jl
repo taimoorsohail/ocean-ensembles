@@ -11,6 +11,10 @@
 
 using JLD2
 using Oceananigans   # so the serialized grid is rebuilt with its real array types
+# Ensemble statistics: each IAF member's aligned 5-day records are added to the running ensemble mean and
+# spread of their dates before the raw file can be deleted (analysis/ensemble/EnsembleToolkit.jl)
+include(joinpath(@__DIR__, "ensemble", "EnsembleToolkit.jl"))
+using .EnsembleToolkit: accumulate_file!, finalize!, MACHINE
 using Logging
 using Printf
 
@@ -165,8 +169,17 @@ for file in ordered
         coords = something(coords, grid_coords(file), Some(nothing))
         isnothing(coords) && error("no ocean grid coordinates yet ($GRID_COORDS missing)")
         process(file, coords)
+        ONLY_SEASONAL || accumulate_file!(basename(rstrip(PP_DIR, '/')), file)
         println("POSTPROCESSED ", file)
     catch err
         @error "Post-processing failed" file exception=(err, catch_backtrace())
     end
+end
+
+# Dates that every member has now passed go into the yearly ensemble maps and spread time series
+# (only on Spartan, which gathers every machine's running statistics)
+try
+    ONLY_SEASONAL || MACHINE != "spartan" || finalize!()
+catch err
+    @error "Finalizing ensemble dates failed" exception=(err, catch_backtrace())
 end
