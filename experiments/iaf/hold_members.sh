@@ -53,7 +53,10 @@ run_member() {   # run_member <member number> <gpu index>
         done
         local before=$(newest_checkpoint)
         log "run $RUN_ID starting on $(nvidia-smi -i $gpu --query-gpu=name --format=csv,noheader) from ${before:-the seed} (model date $(cat $out/model_date.txt 2>/dev/null || echo 'not started')), until $(date -d @$JOB_END '+%F %T')"
-        (cd $ROOT/experiments/submission_scripts && julia --project $ROOT/experiments/IAF_sxtdeg_member.jl > $out/${m}_run$(printf %04d $RUN_ID).log 2>&1)
+        # Julia's output goes through a pipe: written straight to a file it is held back and the log stays empty
+        (cd $ROOT/experiments/submission_scripts || exit 1
+         julia --project $ROOT/experiments/IAF_sxtdeg_member.jl 2>&1 | cat > $out/${m}_run$(printf %04d $RUN_ID).log
+         exit ${PIPESTATUS[0]})
         local status=$? after=$(newest_checkpoint)
         if [ -n "$after" ] && [ "$after" != "$before" ]; then
             echo 0 > $out/failures

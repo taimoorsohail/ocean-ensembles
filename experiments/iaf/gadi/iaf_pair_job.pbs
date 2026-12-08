@@ -65,8 +65,10 @@ for m in "${todo[@]}"; do
     run_id=$(( $(cat $out/last_run_id 2>/dev/null || echo 0) + 1 )); echo $run_id > $out/last_run_id
     before[$m]=$(newest_checkpoint $m)
     log $m "run $run_id starting on GPU $gpu ($(nvidia-smi -i $gpu --query-gpu=name --format=csv,noheader)) from ${before[$m]:-the seed} (model date $(cat $out/model_date.txt 2>/dev/null || echo 'not started'))"
-    CUDA_VISIBLE_DEVICES=$gpu MEMBER=$m RUN_ID=$run_id \
-        julia --project $GD/gadi-ensembles/experiments/IAF_sxtdeg_member.jl > $out/${m}_run$(printf %04d $run_id).log 2>&1 &
+    # Julia's output goes through a pipe: written straight to a file it is held back and the log stays empty
+    ( export CUDA_VISIBLE_DEVICES=$gpu MEMBER=$m RUN_ID=$run_id
+      julia --project $GD/gadi-ensembles/experiments/IAF_sxtdeg_member.jl 2>&1 | cat > $out/${m}_run$(printf %04d $run_id).log
+      exit ${PIPESTATUS[0]} ) &
     pid[$m]=$!
     gpu=$((gpu + 1))
     sleep 60   # stagger the start so the two members do not load the same files at the same moment

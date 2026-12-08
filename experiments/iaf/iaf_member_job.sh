@@ -54,8 +54,9 @@ log "run $RUN_ID starting on $(nvidia-smi --query-gpu=name --format=csv,noheader
 
 module load Julia/1.12.6
 cd $ROOT/experiments/submission_scripts
-julia --project $ROOT/experiments/IAF_sxtdeg_member.jl > $OUT/${MEMBER}_run$(printf %04d $RUN_ID).log 2>&1
-status=$?
+# Julia's output goes through a pipe: written straight to a file it is held back and the log stays empty
+julia --project $ROOT/experiments/IAF_sxtdeg_member.jl 2>&1 | cat > $OUT/${MEMBER}_run$(printf %04d $RUN_ID).log
+status=${PIPESTATUS[0]}
 
 after=$(newest_checkpoint)
 if [ -n "$after" ] && [ "$after" != "$before" ]; then

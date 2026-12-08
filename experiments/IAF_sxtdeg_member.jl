@@ -48,12 +48,16 @@ function start_from_seed!(simulation, seed_file, start_time)
     state = load_checkpoint_state(seed_file)
     model = simulation.model
 
-    # Restore only the parts that hold the model's state. The radiation, atmosphere and land store nothing
-    # but their clocks, and restoring those would set them to the control's date (~90 years in) and make
-    # them load JRA55 forcing for a date that does not exist in 1958-2019.
+    # Restore only the parts that hold the model's state:
+    #   * not the radiation, atmosphere and land: they store nothing but their clocks, and restoring those
+    #     would set them to the control's date (~90 years in) and make them load JRA55 forcing for a date
+    #     that does not exist in 1958-2019;
+    #   * for the ocean and sea ice, only the models inside their simulations: the simulations also hold the
+    #     control's output writers (file part numbers, yearly file-splitting timers) and callbacks, which
+    #     would carry on counting from the control's date.
     Oceananigans.restore_prognostic_state!(model.interfaces, state.model.interfaces)
-    Oceananigans.restore_prognostic_state!(model.ocean, state.model.ocean)
-    Oceananigans.restore_prognostic_state!(model.sea_ice, state.model.sea_ice)
+    Oceananigans.restore_prognostic_state!(model.ocean.model, state.model.ocean.model)
+    Oceananigans.restore_prognostic_state!(model.sea_ice.model, state.model.sea_ice.model)
 
     for clock in (model.clock, model.ocean.model.clock, model.sea_ice.model.clock)
         clock.time = start_time
