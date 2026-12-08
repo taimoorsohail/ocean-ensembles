@@ -46,9 +46,15 @@ is reset to the water the seed holds.
 function start_from_seed!(simulation, seed_file, start_time)
     @info "Starting $member from seed $seed_file at $(model_date(start_time))"
     state = load_checkpoint_state(seed_file)
-    Oceananigans.restore_prognostic_state!(simulation.model, state.model)
-
     model = simulation.model
+
+    # Restore only the parts that hold the model's state. The radiation, atmosphere and land store nothing
+    # but their clocks, and restoring those would set them to the control's date (~90 years in) and make
+    # them load JRA55 forcing for a date that does not exist in 1958-2019.
+    Oceananigans.restore_prognostic_state!(model.interfaces, state.model.interfaces)
+    Oceananigans.restore_prognostic_state!(model.ocean, state.model.ocean)
+    Oceananigans.restore_prognostic_state!(model.sea_ice, state.model.sea_ice)
+
     for clock in (model.clock, model.ocean.model.clock, model.sea_ice.model.clock)
         clock.time = start_time
         clock.iteration = 0

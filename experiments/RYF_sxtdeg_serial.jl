@@ -106,7 +106,7 @@ using ClimaSeaIce.SeaIceThermodynamics: IceWaterThermalEquilibrium
 
 using Oceananigans
 using Oceananigans.Units
-using Oceananigans.OutputReaders: Cyclical
+using Oceananigans.OutputReaders: Cyclical, Clamp
 using Oceananigans.DistributedComputations
 using Oceananigans.Operators: Ax, Ay, Az,
                               Δx⁻¹ᶠᶜᶜ, Δy⁻¹ᶜᶠᶜ, Δz⁻¹ᶜᶜᶠ, div_xyᶜᶜᶜ, ∂xᶠᶜᶜ, ∂yᶜᶠᶜ
@@ -1123,7 +1123,11 @@ function build_simulation(arch, run_id;
     # RYF, and every 365.2425 days (the average calendar year) for IAF, so they stay within a day of the
     # right date over 1958-2019 instead of drifting by one day every four years.
     climatology_period = iaf ? 365.2425days : 365days
-    jra55_kw = iaf ? (; dataset=MultiYearJRA55(), dir=jra55_iaf_dir) : (; dataset=RepeatYearJRA55())
+    # IAF forcing is used once from 1958 to 2019, so it is clamped at its ends instead of repeating. This
+    # matters at the very start: once align_jra55_times! has moved the first rain, radiation and river records
+    # to 01:30 or 12:00 on 1 Jan 1958, a repeating series would read the model's first moment (00:00, when the
+    # coupled model is built) from the last record of 2019, which is not in memory (an illegal GPU memory access).
+    jra55_kw = iaf ? (; dataset=MultiYearJRA55(), dir=jra55_iaf_dir, time_indexing=Clamp()) : (; dataset=RepeatYearJRA55())
     @info "Forcing: $forcing" jra55_kw climatology_period=prettytime(climatology_period)
     dates = ecco_dates()
     dataset = ECCO4Monthly()
@@ -1353,7 +1357,7 @@ function build_simulation(arch, run_id;
 end
 
 """
-    iaf_prescribed_land(grid; dataset, dir, time_indices_in_memory, maximum_search_radius,
+    iaf_prescribed_land(grid; dataset, dir, time_indexing, time_indices_in_memory, maximum_search_radius,
                         spread_radius, maximum_spread_cells)
 
 The year-by-year JRA55 rivers and icebergs, routed to the ocean exactly as `JRA55PrescribedLand` does,
@@ -1362,10 +1366,10 @@ discharge in any daily record. With 62 years that is 22,645 records, read one at
 path, which takes hours. Here the same "ever has discharge" mask is computed by reading each year's
 NetCDF file whole (see `jra55_outlet_mask`), and cached.
 """
-function iaf_prescribed_land(grid; dataset, dir, time_indices_in_memory, maximum_search_radius,
+function iaf_prescribed_land(grid; dataset, dir, time_indexing, time_indices_in_memory, maximum_search_radius,
                              spread_radius, maximum_spread_cells)
     arch = architecture(grid)
-    series(name) = FieldTimeSeries(Metadata(name; dataset, dir), arch; time_indices_in_memory, time_indexing=Cyclical())
+    series(name) = FieldTimeSeries(Metadata(name; dataset, dir), arch; time_indices_in_memory, time_indexing)
     freshwater_flux = (; rivers = series(:river_freshwater_flux), icebergs = series(:iceberg_freshwater_flux))
     river_routing = map(fts -> routing_from_outlet_mask(grid, fts; maximum_search_radius, spread_radius,
                                                         maximum_spread_cells), freshwater_flux)
