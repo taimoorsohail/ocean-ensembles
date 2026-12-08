@@ -982,6 +982,11 @@ end
 
 const DiagnosticConstantField = Union{ConstantField, ZeroField, OneField}
 
+# Overturning and zonal means across true latitude circles (latitude_transports.jl), an extra 5-day output.
+# Off unless LATITUDE_TRANSPORTS=true; when off the file is not even loaded.
+const latitude_transports_on = get(ENV, "LATITUDE_TRANSPORTS", "false") == "true"
+latitude_transports_on && include(joinpath(@__DIR__, "latitude_transports.jl"))
+
 function add_run_output_writers!(simulation, ocean, grid, run_id; forcing=:RYF)
     run_id_leading = lpad(string(run_id), 4, '0')
     @info "Defining run-dependent output writers for run $run_id_leading (discussion #103 items 1–6)"
@@ -1093,6 +1098,12 @@ function add_run_output_writers!(simulation, ocean, grid, run_id; forcing=:RYF)
                                                                with_halos=false,
                                                                overwrite_files=true,
                                                                array_type=Array{Float32})
+
+    # 7. Overturning streamfunctions (depth and σ₂) and zonal means of T and S across true latitude circles
+    if latitude_transports_on
+        LatitudeTransportDiagnostics.add_latitude_transports!(simulation, ocean.model;
+            filepath=joinpath(output_path, "latitude_transports" * suffix * ".jld2"))
+    end
 
     return nothing
 end

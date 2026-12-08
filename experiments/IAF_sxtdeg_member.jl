@@ -20,6 +20,13 @@ ENV["RUN_NAME"] = member                      # sets output_path = outputs/<memb
 # The CFL spike logs go in the member's own folder, not the shared notes folder the control uses
 ENV["NOTES_DIR"] = joinpath(get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs"), member, "diagnostics")
 mkpath(ENV["NOTES_DIR"])
+# Overturning and zonal-mean diagnostics (latitude_transports.jl): on when LATITUDE_TRANSPORTS=true, or when the file
+# LATITUDE_TRANSPORTS_ON exists in outputs/IAF_logs/ (every member) or in outputs/<member>/ (this member only).
+# Each job reads this when it starts, so touching the file switches it on for every job that starts afterwards.
+let root = get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs")
+    flags = (joinpath(root, "IAF_logs", "LATITUDE_TRANSPORTS_ON"), joinpath(root, member, "LATITUDE_TRANSPORTS_ON"))
+    haskey(ENV, "LATITUDE_TRANSPORTS") || (ENV["LATITUDE_TRANSPORTS"] = string(any(isfile, flags)))
+end
 include(joinpath(@__DIR__, "RYF_sxtdeg_serial.jl"))
 
 # Member settings that differ from the control (these globals are read when the functions are called)
