@@ -91,6 +91,57 @@ function add_model_date_file!(simulation)
     return write_model_date
 end
 
+"""
+    add_output_window_alignment!(simulation, writer_groups...)
+
+Put every time-averaged output (5-day fields and integrals, monthly sea ice) on one shared time grid counted
+from 1 Jan 1958 00:00, the same for every member. Without this, each member's averaging windows start at
+its own seed date, and members started on different days never have output at the same moments, so the
+ensemble spread (differences between members at the same time) cannot be computed.
+
+Oceananigans sets a schedule's start when the run begins (and restores it from checkpoints), so this is done
+by a callback on the first time step of each job. It changes a schedule only if it is not already on the
+shared grid, so it acts once per member. The averaging window in progress at that moment is restarted:
+that one record covers less than the full window; every record after it is a normal, aligned average.
+"""
+function add_output_window_alignment!(simulation, writer_groups...)
+    # The coupled simulation's writers (fields, sea ice) plus any others passed in (the ocean simulation
+    # holds the integrals writer)
+    groups = (simulation.output_writers, writer_groups...)
+    aligned = Ref(false)
+    function align_output_windows(sim)
+        aligned[] && return nothing
+        aligned[] = true
+        t = sim.model.clock.time
+        for writers in groups, (name, writer) in writers
+            hasproperty(writer, :outputs) || continue
+            averages = [o for o in values(writer.outputs) if o isa Oceananigans.OutputWriters.WindowedTimeAverage]
+            isempty(averages) && continue
+            schedules = vcat(Any[writer.schedule], Any[a.schedule for a in averages])
+            all(s -> iszero(s.first_actuation_time), schedules) && continue
+            for s in schedules
+                # Next output time on the member's own grid, and whether it already falls on the shared grid
+                # (members whose seed day is a multiple of the interval): then only the bookkeeping changes
+                # and the window in progress is kept.
+                next_own = s.first_actuation_time + (s.actuations + 1) * s.interval
+                n = round(Int, next_own / s.interval)
+                if abs(next_own - n * s.interval) < 60    # within a minute
+                    s.first_actuation_time = zero(s.first_actuation_time)
+                    s.actuations = n - 1
+                else
+                    s.first_actuation_time = zero(s.first_actuation_time)
+                    s.actuations = floor(Int, t / s.interval)     # next output at the next multiple of the interval
+                    hasproperty(s, :collecting) && (s.collecting = false)
+                end
+            end
+            @info "Output $name aligned to a shared $(prettytime(writer.schedule.interval)) grid from 1 Jan 1958; next output at $(model_date((writer.schedule.actuations + 1) * writer.schedule.interval))"
+        end
+        return nothing
+    end
+    add_callback!(simulation, align_output_windows, IterationInterval(1); name=:align_output_windows)
+    return nothing
+end
+
 function run_member_job()
     seed_lines = readlines(joinpath(output_path, "seed.txt"))
     seed_file = strip(seed_lines[1])
@@ -99,6 +150,7 @@ function run_member_job()
 
     state = build_simulation(GPU(), run_id; add_outputs=true, forcing=:IAF)
     write_model_date = add_model_date_file!(state.simulation)
+    add_output_window_alignment!(state.simulation, state.ocean.output_writers)
 
     candidates = checkpoint_candidates(default_checkpoint_prefix)
     latest = latest_valid_checkpoint(default_checkpoint_prefix)
