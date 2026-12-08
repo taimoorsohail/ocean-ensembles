@@ -28,6 +28,11 @@
 #     after fixing the problem).
 # When no member of the pair is left to run, the successor is cancelled and the chain ends.
 source /g/data/e14/txs156/ne-runs/env.sh
+# These runs use one GPU each and Julia's own bundled MPI library (the project's MPIPreferences say OpenMPI_jll).
+# env.sh loads Gadi's system OpenMPI for the 1/12° run; its libraries would be picked up first and break the
+# bundled one ("undefined symbol: opal_single_threaded"), so remove them here.
+module unload openmpi
+export LD_LIBRARY_PATH=$(echo $LD_LIBRARY_PATH | tr : '\n' | grep -v 'mpishim\|openmpi' | paste -sd:)
 set -u
 MEMBERS=${MEMBERS:?pass the members with qsub -v MEMBERS="IAF_m15 IAF_m16"}
 SELF=$GD/gadi-ensembles/experiments/iaf/gadi/iaf_pair_job.pbs

@@ -19,6 +19,11 @@
 # Submit:  qsub $GD/jobs/control_seg.pbs
 # Log:     $SC/outputs/RYF_control/gadi_<jobid>_run<N>.log
 source /g/data/e14/txs156/ne-runs/env.sh
+# These runs use one GPU each and Julia's own bundled MPI library (the project's MPIPreferences say OpenMPI_jll).
+# env.sh loads Gadi's system OpenMPI for the 1/12° run; its libraries would be picked up first and break the
+# bundled one ("undefined symbol: opal_single_threaded"), so remove them here.
+module unload openmpi
+export LD_LIBRARY_PATH=$(echo $LD_LIBRARY_PATH | tr : '\n' | grep -v 'mpishim\|openmpi' | paste -sd:)
 set -u
 export RUN_NAME=RYF_control OUTPUT_ROOT=$SC/outputs NOTES_DIR=$SC/notes/RYF_control
 OUT=$OUTPUT_ROOT/$RUN_NAME; mkdir -p $NOTES_DIR $OUT
