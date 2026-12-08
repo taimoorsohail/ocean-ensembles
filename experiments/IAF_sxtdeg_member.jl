@@ -28,7 +28,8 @@ checkpoint_interval = TimeInterval(30days)   # ~30 min of computing; every job a
 checkpoint_archive_stride = 12               # every 12th checkpoint (360 days, ~yearly) goes to Mediaflux
 
 const member_Δt = 45minutes
-const iaf_end_date = DateTime(2020, 1, 1)
+# IAF_STOP_DATE (e.g. "1959-03-17") stops a run early, for tests; members run to the start of 2020
+const iaf_end_date = DateTime(get(ENV, "IAF_STOP_DATE", "2020-01-01"))
 const iaf_stop_time = Dates.value(Millisecond(iaf_end_date - iaf_reference_date)) / 1000   # seconds
 const job_end_margin = 15 * 60               # seconds left at the end of the job to write the last checkpoint
 
@@ -106,7 +107,7 @@ function run_member_job()
     @info "$member run $run_id ended at $(model_date(t))"
     if t >= iaf_stop_time - member_Δt
         write(joinpath(output_path, "DONE"), "reached $(model_date(t))\n")
-        @info "$member has reached the end of 2019"
+        @info "$member has reached its end date $(iaf_end_date)"
     end
     return nothing
 end
