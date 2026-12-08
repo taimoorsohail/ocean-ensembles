@@ -26,6 +26,21 @@ mapfile -t nodes < <(scontrol show hostnames $SLURM_JOB_NODELIST)
 mapfile -t lines < $PLANFILE
 echo "$(date) job $SLURM_JOB_ID plan $PLAN on ${nodes[*]}: node 1 [${lines[0]:-}] node 2 [${lines[1]:-}]"
 
+# A member still waiting in the 4-hour chain moves into this job: its pending chain job is cancelled. A member
+# whose chain job is already running is left out of this job (it carries on in the chain).
+for k in 0 1; do
+    keep=()
+    for n in ${lines[$k]:-}; do
+        m=$(printf 'IAF_m%02d' $n)
+        if squeue -h -u $USER -n $m -t RUNNING -o %i | grep -q .; then
+            echo "$m is running in the 4-hour chain; left out of this job"; continue
+        fi
+        for j in $(squeue -h -u $USER -n $m -t PENDING -o %i); do scancel $j && echo "$m: cancelled pending chain job $j"; done
+        keep+=($n)
+    done
+    lines[$k]="${keep[*]}"
+done
+
 # One job step per node, each with that node's 3 GPUs, running hold_members.sh for that node's members
 for k in 0 1; do
     members=${lines[$k]:-}
