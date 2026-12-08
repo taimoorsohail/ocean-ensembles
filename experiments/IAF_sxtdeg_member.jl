@@ -1,0 +1,114 @@
+# One job's worth of one member of the 1/6° interannual (IAF) ensemble.
+#
+# Design: the RYF control (repeat-year 1990-91 weather) has run for ~90 years. Twenty snapshots of it
+# ("seeds", one a day for 10 days around each equinox of model year 89) start twenty members. Each member
+# runs the real JRA55-do v1.5.0 weather once, from its seed's calendar date in 1958 to the end of 2019.
+# The model itself (grid, physics, sea ice, fluxes) is exactly the control's (RYF_sxtdeg_serial.jl); only
+# the forcing and the dates differ. The control keeps running as the 21st run, to measure drift.
+#
+# Each member lives in outputs/IAF_mNN/, which holds seed.txt (written by setup_members.sh):
+#     line 1: the seed checkpoint file;   line 2: the start, in days after 1 Jan 1958 00:00 UTC
+# The first job of a member loads only the model state (ocean, ice, coupler) from the seed, sets every
+# clock to the member's 1958 start date, and runs. Later jobs restart from the member's own checkpoints.
+# A member never starts from scratch: if it has checkpoint files but none can be read, the job stops.
+#
+# Environment: MEMBER (e.g. IAF_m01), RUN_ID (this job's run number), JOB_END (unix time the job ends).
+# Run from experiments/submission_scripts with `julia --project`, as the control is.
+
+member = ENV["MEMBER"]
+ENV["RUN_NAME"] = member                      # sets output_path = outputs/<member>/ in the included script
+# The CFL spike logs go in the member's own folder, not the shared notes folder the control uses
+ENV["NOTES_DIR"] = joinpath(get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs"), member, "diagnostics")
+mkpath(ENV["NOTES_DIR"])
+include(joinpath(@__DIR__, "RYF_sxtdeg_serial.jl"))
+
+# Member settings that differ from the control (these globals are read when the functions are called)
+default_checkpoint_prefix = "IAF_sxtdeg_checkpoint"
+checkpoint_interval = TimeInterval(30days)   # ~30 min of computing; every job also checkpoints at its end
+checkpoint_archive_stride = 12               # every 12th checkpoint (360 days, ~yearly) goes to Mediaflux
+
+const member_Δt = 45minutes
+const iaf_end_date = DateTime(2020, 1, 1)
+const iaf_stop_time = Dates.value(Millisecond(iaf_end_date - iaf_reference_date)) / 1000   # seconds
+const job_end_margin = 15 * 60               # seconds left at the end of the job to write the last checkpoint
+
+model_date(t) = iaf_reference_date + Millisecond(round(Int, 1000 * t))
+
+"""
+    start_from_seed!(simulation, seed_file, start_time)
+
+Load only the model state (ocean, sea ice, coupler) from `seed_file`, leaving out the control's output
+writers, callbacks and schedules, then put every clock at `start_time` (seconds after 1 Jan 1958) with
+the iteration count at zero. The forcing is then re-read for the new date and the total-water reference
+is reset to the water the seed holds.
+"""
+function start_from_seed!(simulation, seed_file, start_time)
+    @info "Starting $member from seed $seed_file at $(model_date(start_time))"
+    state = load_checkpoint_state(seed_file)
+    Oceananigans.restore_prognostic_state!(simulation.model, state.model)
+
+    model = simulation.model
+    for clock in (model.clock, model.ocean.model.clock, model.sea_ice.model.clock)
+        clock.time = start_time
+        clock.iteration = 0
+    end
+
+    # The atmosphere, radiation and rivers have their own clocks: move them too and load their data
+    synchronize_pickup_component_clocks!(model)
+    Oceananigans.TimeSteppers.update_state!(model)
+
+    normalization = simulation.callbacks[:total_water].func
+    compute_total_water!(normalization, model)
+    normalization.reference_water .= normalization.total_water
+    return nothing
+end
+
+"""
+    add_model_date_file!(simulation)
+
+Write the model date to outputs/<member>/model_date.txt every model day. The forcing manager reads it
+to decide which years of forcing to keep on disk.
+"""
+function add_model_date_file!(simulation)
+    file = joinpath(output_path, "model_date.txt")
+    function write_model_date(sim)
+        write(file * ".tmp", string(model_date(sim.model.clock.time)), "\n")
+        mv(file * ".tmp", file; force=true)
+        return nothing
+    end
+    add_callback!(simulation, write_model_date, TimeInterval(1days); name=:model_date)
+    return write_model_date
+end
+
+function run_member_job()
+    seed_lines = readlines(joinpath(output_path, "seed.txt"))
+    seed_file = strip(seed_lines[1])
+    start_time = parse(Float64, strip(seed_lines[2])) * days
+    run_id = parse(Int, ENV["RUN_ID"])
+
+    state = build_simulation(GPU(), run_id; add_outputs=true, forcing=:IAF)
+    write_model_date = add_model_date_file!(state.simulation)
+
+    candidates = checkpoint_candidates(default_checkpoint_prefix)
+    latest = latest_valid_checkpoint(default_checkpoint_prefix)
+    wall_time_limit() = parse(Int, ENV["JOB_END"]) - time() - job_end_margin
+
+    if isnothing(latest)
+        isempty(candidates) || error("$member has checkpoint files but none can be read; not restarting it from the seed. Check $(output_path).")
+        start_from_seed!(state.simulation, seed_file, start_time)
+        write_model_date(state.simulation)
+        run_segment!(state; pickup=false, Δt=member_Δt, stop_time=iaf_stop_time, wall_time_limit=wall_time_limit())
+    else
+        run_segment!(state; pickup=true, Δt=member_Δt, stop_time=iaf_stop_time, wall_time_limit=wall_time_limit())
+    end
+
+    t = state.simulation.model.clock.time
+    @info "$member run $run_id ended at $(model_date(t))"
+    if t >= iaf_stop_time - member_Δt
+        write(joinpath(output_path, "DONE"), "reached $(model_date(t))\n")
+        @info "$member has reached the end of 2019"
+    end
+    return nothing
+end
+
+run_member_job()

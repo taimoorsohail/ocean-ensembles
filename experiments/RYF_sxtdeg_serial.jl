@@ -106,6 +106,7 @@ using ClimaSeaIce.SeaIceThermodynamics: IceWaterThermalEquilibrium
 
 using Oceananigans
 using Oceananigans.Units
+using Oceananigans.OutputReaders: Cyclical
 using Oceananigans.DistributedComputations
 using Oceananigans.Operators: Ax, Ay, Az,
                               Δx⁻¹ᶠᶜᶜ, Δy⁻¹ᶜᶠᶜ, Δz⁻¹ᶜᶜᶠ, div_xyᶜᶜᶜ, ∂xᶠᶜᶜ, ∂yᶜᶠᶜ
@@ -131,6 +132,7 @@ using Dates
 using Printf
 using Glob
 using JLD2
+using NCDatasets: NCDataset
 
 try
     using CUDA
@@ -143,6 +145,11 @@ const data_path = get(ENV, "DATA_PATH", "/home/tsohail/uom/ocean-ensembles/data/
 # One folder per run (RYF_control, member01, ...). Closed yearly output files and every
 # `checkpoint_archive_stride`-th checkpoint are moved to Mediaflux by analysis/storage_watcher.sh.
 const run_name = get(ENV, "RUN_NAME", "RYF_control")
+# Year-by-year JRA55-do v1.5.0 files (1958-2019) for the interannual (IAF) ensemble members. Only the years
+# the members need are kept here; see experiments/iaf/jra55_forcing_manager.sh.
+const jra55_iaf_dir = get(ENV, "JRA55_IAF_DIR", "/data/gpfs/projects/punim2499/taimoor/forcing/JRA55-do-1-5-0")
+# The IAF model clock counts seconds from this date
+const iaf_reference_date = DateTime(1958, 1, 1)
 # OUTPUT_ROOT holds one folder per run (default: the Spartan outputs folder).
 const output_path = joinpath(get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs"), run_name) * "/"
 mkpath(output_path)
@@ -975,12 +982,12 @@ end
 
 const DiagnosticConstantField = Union{ConstantField, ZeroField, OneField}
 
-function add_run_output_writers!(simulation, ocean, grid, run_id)
+function add_run_output_writers!(simulation, ocean, grid, run_id; forcing=:RYF)
     run_id_leading = lpad(string(run_id), 4, '0')
     @info "Defining run-dependent output writers for run $run_id_leading (discussion #103 items 1–6)"
     sea_ice_model = simulation.model.sea_ice.model
     T, S = ocean.model.tracers.T, ocean.model.tracers.S
-    suffix = "_sxtdeg_RYF_run" * run_id_leading
+    suffix = "_sxtdeg_" * string(forcing) * "_run" * run_id_leading
 
     # Items 1–3 and 6 share one 5-day writer, so each file stores the (1.5 GB) grid once.
     # 1. Slices of T, S, u, v, w, named e.g. T_0030m
@@ -1105,7 +1112,19 @@ function build_simulation(arch, run_id;
                           add_outputs=true,
                           Δt=5minutes,
                           avid=true,
-                          checkpoint_prefix=default_checkpoint_prefix)
+                          checkpoint_prefix=default_checkpoint_prefix,
+                          forcing=:RYF)
+    # forcing = :RYF repeats the 1990-91 JRA55 year (the control); every model year is 365 days long.
+    # forcing = :IAF uses the real JRA55 weather of 1958-2019 (the ensemble members); the clock counts
+    # seconds since 1 Jan 1958 on the real calendar, so years are 365 or 366 days long.
+    forcing in (:RYF, :IAF) || error("forcing must be :RYF or :IAF, not $forcing")
+    iaf = forcing === :IAF
+    # The monthly climatologies (salinity restoring, chlorophyll) repeat once a year: every 365 days for
+    # RYF, and every 365.2425 days (the average calendar year) for IAF, so they stay within a day of the
+    # right date over 1958-2019 instead of drifting by one day every four years.
+    climatology_period = iaf ? 365.2425days : 365days
+    jra55_kw = iaf ? (; dataset=MultiYearJRA55(), dir=jra55_iaf_dir) : (; dataset=RepeatYearJRA55())
+    @info "Forcing: $forcing" jra55_kw climatology_period=prettytime(climatology_period)
     dates = ecco_dates()
     dataset = ECCO4Monthly()
     time_indices_in_memory = 24
@@ -1119,7 +1138,8 @@ function build_simulation(arch, run_id;
     # All twelve months stay in memory, so the TEOS-10 conversion below is not lost on reload.
     salinity_restoring = DatasetRestoring(inputs.salinity, grid;
                                           rate=restoring_rate,
-                                          time_indices_in_memory=length(inputs.salinity))
+                                          time_indices_in_memory=length(inputs.salinity),
+                                          time_indexing=Cyclical(climatology_period))
     parent(salinity_restoring.field_time_series.data) .*= absolute_salinity_per_practical_salinity
     surface_salinity_restoring = SurfaceFluxRestoring(salinity_restoring)
     conservative_salinity_restoring =
@@ -1128,9 +1148,12 @@ function build_simulation(arch, run_id;
 
     # Simone's OMIP 1/12-degree runoff settings, with the search reach scaled to our grid.
     maximum_search_radius = max(5, ceil(Int, 3 / ((360 / Nx + 180 / Ny) / 2)))
-    @info "Routing RYF river and iceberg discharge"
-    land = JRA55PrescribedLand(grid;
-                              dataset=RepeatYearJRA55(),
+    @info "Routing $forcing river and iceberg discharge"
+    # For IAF, iaf_prescribed_land builds the same land as JRA55PrescribedLand, but finds the river mouths
+    # from a cached mask instead of reading all 62 years of daily records one at a time (hours at each start)
+    make_land = iaf ? iaf_prescribed_land : JRA55PrescribedLand
+    land = make_land(grid;
+                              jra55_kw...,
                               time_indices_in_memory,
                               maximum_search_radius,
                               spread_radius=1.2,  # briefly 3.0 on 2026-11-11; reverted: runoff was not the cause of the Weddell runaway
@@ -1197,7 +1220,12 @@ function build_simulation(arch, run_id;
     # Repeat the same twelve monthly fields, as in Simone's OMIP setup.
     # Keep all twelve months in memory. With only two, any time step that crosses the middle of a
     # month fails, because the barotropic substeps then need three months at once.
-    chlorophyll = FieldTimeSeries(chlorophyll_metadata, grid; time_indices_in_memory=12)
+    # The SeaWiFS dates come from 2000, a leap year, so by default the twelve months would repeat every
+    # 366 days. Our model year is 365 days long (RYF forcing has no leap days), so without the explicit
+    # 365-day cycle below the chlorophyll seasons would arrive one day later every model year
+    # (about three months out of step by year 89). Fixed 2026-12-07 from run 48 on.
+    chlorophyll = FieldTimeSeries(chlorophyll_metadata, grid; time_indices_in_memory=12,
+                                  time_indexing=Cyclical(climatology_period))
     radiative_forcing = TwoColorRadiation(grid; chlorophyll)
 
     @info "Defining ocean model"
@@ -1255,11 +1283,12 @@ function build_simulation(arch, run_id;
     Ts = isnothing(snow_thermo) ? sea_ice.model.ice_thermodynamics.top_surface_temperature :
                                   snow_thermo.top_surface_temperature
     sea_ice_albedo = SeaIceAlbedo(hi, hs, Ts)
-    radiation = JRA55PrescribedRadiation(arch; time_indices_in_memory,
+    radiation = JRA55PrescribedRadiation(arch; jra55_kw..., time_indices_in_memory,
                                          ocean_surface   = NumericalEarth.Radiations.SurfaceRadiationProperties(0.06, 1.0),
                                          sea_ice_surface = NumericalEarth.Radiations.SurfaceRadiationProperties(sea_ice_albedo, 1.0))
     @info "Radiation: ocean albedo 0.06, ocean emissivity 1.0, sea-ice albedo $sea_ice_albedo"
-    atmosphere = JRA55PrescribedAtmosphere(arch; time_indices_in_memory)
+    atmosphere = JRA55PrescribedAtmosphere(arch; jra55_kw..., time_indices_in_memory)
+    iaf && align_jra55_times!((atmosphere, radiation, land))
 
     @info "Defining coupled model"
     humidities = saturation_enhanced_humidities(eltype(grid))
@@ -1292,7 +1321,7 @@ function build_simulation(arch, run_id;
     add_spike_logger!(simulation)
 
     if add_outputs
-        add_run_output_writers!(simulation, ocean, grid, run_id)
+        add_run_output_writers!(simulation, ocean, grid, run_id; forcing)
     end
 
     @time simulation.output_writers[:checkpointer] = Checkpointer(coupled_model,
@@ -1318,7 +1347,145 @@ function build_simulation(arch, run_id;
     end
     add_callback!(simulation, archive_checkpoint, TimeInterval(checkpoint_interval.interval); name=:checkpoint_archive)
 
+    add_seed_checkpoints!(simulation, coupled_model, output_path)
+
     return (; simulation, ocean, run_id)
+end
+
+"""
+    iaf_prescribed_land(grid; dataset, dir, time_indices_in_memory, maximum_search_radius,
+                        spread_radius, maximum_spread_cells)
+
+The year-by-year JRA55 rivers and icebergs, routed to the ocean exactly as `JRA55PrescribedLand` does,
+with one change. To find the river mouths, `JRA55PrescribedLand` marks every land-model cell that has
+discharge in any daily record. With 62 years that is 22,645 records, read one at a time through a slow
+path, which takes hours. Here the same "ever has discharge" mask is computed by reading each year's
+NetCDF file whole (see `jra55_outlet_mask`), and cached.
+"""
+function iaf_prescribed_land(grid; dataset, dir, time_indices_in_memory, maximum_search_radius,
+                             spread_radius, maximum_spread_cells)
+    arch = architecture(grid)
+    series(name) = FieldTimeSeries(Metadata(name; dataset, dir), arch; time_indices_in_memory, time_indexing=Cyclical())
+    freshwater_flux = (; rivers = series(:river_freshwater_flux), icebergs = series(:iceberg_freshwater_flux))
+    river_routing = map(fts -> routing_from_outlet_mask(grid, fts; maximum_search_radius, spread_radius,
+                                                        maximum_spread_cells), freshwater_flux)
+    return NumericalEarth.Lands.PrescribedLand(freshwater_flux; river_routing)
+end
+
+# Same steps as NumericalEarth's build_flux_routing, with the mask from jra55_outlet_mask
+function routing_from_outlet_mask(target_grid, fts; kw...)
+    source_grid = on_architecture(CPU(), fts.grid)
+    kᴺ = size(source_grid, 3)
+    mask = jra55_outlet_mask(fts.backend.metadata)
+    outlet_i, outlet_j, outlet_λ, outlet_φ = NumericalEarth.Lands.outlet_indices_from_mask(mask, source_grid)
+    outlet_weight = [Oceananigans.Operators.Azᶜᶜᶜ(outlet_i[n], outlet_j[n], kᴺ, source_grid) for n in eachindex(outlet_i)]
+    @info "$(metadata_name(fts)): $(length(outlet_i)) land cells ever have discharge"
+    return NumericalEarth.Lands.build_river_routing(target_grid, outlet_i, outlet_j, outlet_λ, outlet_φ, outlet_weight; kw...)
+end
+
+metadata_name(fts) = fts.backend.metadata.name
+
+"""
+    jra55_outlet_mask(metadata)
+
+`true` for every land-model cell (1440 x 720) where the variable in `metadata` (rivers or icebergs) is
+ever above zero in any of its yearly files. Computed once and cached next to the files.
+The mask is in the same (longitude, latitude) order as the FieldTimeSeries data; this was checked
+against the FieldTimeSeries records on 2026-12-08.
+"""
+function jra55_outlet_mask(metadata)
+    shortname = NumericalEarth.DataWrangling.dataset_variable_name(metadata)
+    cache = joinpath(metadata.dir, "outlet_mask_$(shortname).jld2")
+    isfile(cache) && return jldopen(file -> file["mask"], cache)
+    files = unique(m.filename for m in metadata)
+    mask = nothing
+    for filename in files
+        path = joinpath(metadata.dir, filename)
+        filesize(path) > 0 || error("$path is empty: the rivers and icebergs must be on disk for every year")
+        NCDataset(path) do ds
+            data = ds[shortname][:, :, :]
+            year_mask = dropdims(any(x -> !ismissing(x) && x > 0, data; dims=3); dims=3)
+            mask = isnothing(mask) ? year_mask : mask .| year_mask
+        end
+    end
+    jldsave(cache; mask, files)
+    return mask
+end
+
+"""
+    align_jra55_times!(components)
+
+Make time zero mean 1 Jan 1958 00:00 UTC for every year-by-year JRA55 series in `components`.
+
+NumericalEarth measures each series' times from its own first date stamp. For the instantaneous
+fields (air temperature, humidity, pressure, wind) that is 1958-01-01 00:00. But the fluxes are
+stamped at the middle of the interval they average: 01:30 for the 3-hourly radiation, rain and snow,
+and 12:00 for the daily rivers and icebergs. Left alone, those would be applied 1.5 hours (12 hours
+for rivers) too early. This shifts each series' times by the gap between its first stamp and
+1958-01-01 00:00, so a value stamped 01:30 is used at 01:30.
+"""
+function align_jra55_times!(components)
+    # collect_field_time_series lists each series once, so each is shifted once
+    for fts in collect_field_time_series(components)
+        metadata = fts.backend.metadata
+        metadata isa Metadata{<:MultiYearJRA55} || continue
+        offset = Dates.value(Millisecond(first(metadata).dates - iaf_reference_date)) / 1000
+        fts.times = fts.times .+ offset   # times is a range, so it is replaced rather than changed in place
+        @info "JRA55 $(metadata.name): times shifted by $(offset / 3600) hours (first value at $(first(metadata).dates))"
+    end
+    return nothing
+end
+
+# Every FieldTimeSeries inside `x` (looking through tuples, named tuples and struct fields, a few levels deep)
+function collect_field_time_series(x, found=FieldTimeSeries[], depth=0)
+    if x isa FieldTimeSeries
+        any(f -> f === x, found) || push!(found, x)
+    elseif depth < 4 && (x isa Tuple || x isa NamedTuple)
+        foreach(y -> collect_field_time_series(y, found, depth + 1), x)
+    elseif depth < 4 && isstructtype(typeof(x)) && !(x isa AbstractArray) && !(x isa Oceananigans.Grids.AbstractGrid)
+        foreach(name -> collect_field_time_series(getfield(x, name), found, depth + 1), fieldnames(typeof(x)))
+    end
+    return found
+end
+
+"""
+    add_seed_checkpoints!(simulation, coupled_model, output_path)
+
+Save extra checkpoints at chosen model days, for example to start ensemble members from.
+Set the environment variable `SEED_DAYS` to a comma-separated list of model days (day 0 is 1 January of
+the repeat year; every model year has 365 days). Each one is written once into `ensemble_seeds/` with the
+model year and calendar date in its name, and is never deleted by the run. Without `SEED_DAYS` nothing
+is added. The regular 5-day checkpoints are not affected.
+"""
+function add_seed_checkpoints!(simulation, coupled_model, output_path)
+    seed_days = [parse(Float64, s) for s in split(get(ENV, "SEED_DAYS", ""), ',', keepempty=false)]
+    isempty(seed_days) && return nothing
+    seed_dir = joinpath(output_path, "ensemble_seeds")
+    mkpath(seed_dir)
+
+    function seed_prefix(d)
+        year, day_of_year = fldmod(round(Int, d), 365)
+        calendar_date = Dates.format(Date(1990, 1, 1) + Day(day_of_year), "mmdd")
+        return @sprintf("RYF_control_seed_y%03d_%s_day%d", year, calendar_date, round(Int, d))
+    end
+
+    function save_seed(sim)
+        t = sim.model.clock.time
+        for d in seed_days
+            abs(t - d * days) <= sim.Δt / 2 || continue
+            prefix = seed_prefix(d)
+            any(startswith(f, prefix) for f in readdir(seed_dir)) && continue   # already saved
+            checkpointer = Checkpointer(coupled_model; schedule=IterationInterval(typemax(Int)),
+                                        dir=seed_dir, prefix, overwrite_files=false, cleanup=false)
+            Oceananigans.write_output!(checkpointer, sim)
+            @info "Ensemble seed saved: $prefix (model time $(t / days) days, iteration $(sim.model.clock.iteration))"
+        end
+        return nothing
+    end
+
+    add_callback!(simulation, save_seed, IterationInterval(1); name=:ensemble_seeds)
+    @info "Ensemble seed checkpoints will be saved at model days $(seed_days) into $seed_dir"
+    return nothing
 end
 
 function reset_catke_pickup_memory!(closure_fields::Tuple, closures::Tuple, model)
