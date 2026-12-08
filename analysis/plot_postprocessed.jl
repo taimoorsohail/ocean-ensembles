@@ -93,6 +93,62 @@ end
 axislegend(ax, position = :lt); save(joinpath(FIGDIR, "timeseries_OHC_layers.png"), fig, px_per_unit = 2)
 @info "saved timeseries_OHC_layers"
 
+# Heat and salt content in separate depth bands (0-30, 30-100, ... m), each the difference of two of the
+# "surface down to a depth" layers above, so the bands add up to the full-depth total.
+# Top row: change since the first record. Bottom row: each band's yearly change of annual-mean content:
+# heat as an average flux through the ocean surface (W/m², shows where the heat taken up goes) and salt in
+# Gt per year (total salt is conserved, so the bands show salt moving between depths).
+let
+    # Content of each cumulative layer at the times every layer has a record; `factor` turns ∫T or ∫S into J or kg
+    function band_series(var, factor)
+        raw = Dict(L => Dict(zip(series("$(var)_integral_$(L)_areamean")...)) for L in LAYERS[2:end])
+        any(isempty, values(raw)) && return nothing
+        tb = sort(collect(intersect((keys(d) for d in values(raw))...)))
+        c(L) = [factor * raw[L][τ] * area_ocean for τ in tb]
+        bands = [("0–30 m", c("0_0030m")),
+                 ("30–100 m", c("0_0100m") .- c("0_0030m")),
+                 ("100–200 m", c("0_0200m") .- c("0_0100m")),
+                 ("200–500 m", c("0_0500m") .- c("0_0200m")),
+                 ("500–1000 m", c("0_1000m") .- c("0_0500m")),
+                 ("1000 m–bottom", c("1000m_bottom")),
+                 ("full depth", c("0_1000m") .+ c("1000m_bottom"))]
+        return years(tb), bands
+    end
+    yearly_change(yr, x) = begin
+        whole_years = floor(Int, minimum(yr)) + 1 : floor(Int, maximum(yr)) - 1
+        annual = [mean(x[(yr .>= y) .& (yr .< y + 1)]) for y in whole_years]
+        collect(whole_years)[2:end], diff(annual)
+    end
+
+    quantities = [("T", ρ₀ * cₚ, "OHC anomaly by depth band (ZJ)", 1e21,
+                   "Yearly heat gain of each band (W/m² of ocean surface)", 365 * 86400.0 * area_ocean, "W/m²"),
+                  ("S", ρ₀ / 1000, "OSC anomaly by depth band (Gt of salt)", 1e12,
+                   "Yearly salt gain of each band (Gt/yr)", 1e12, "Gt/yr")]
+    fig = Figure(size = (1600, 850)); colors = [Makie.wong_colors()[1:6]; :black]; legend_axis = nothing
+    for (col, (var, factor, title1, scale1, title2, scale2, unit2)) in enumerate(quantities)
+        r = band_series(var, factor)
+        isnothing(r) && (@warn "no $(var) layer series; band panel skipped"; continue)
+        yr, bands = r
+        ax1 = Axis(fig[1, col]; title = title1)
+        ax2 = Axis(fig[2, col]; title = title2, xlabel = "years", ylabel = unit2)
+        for (k, (name, x)) in enumerate(bands)
+            lw = name == "full depth" ? 2 : 1.2
+            lines!(ax1, yr, (x .- x[1]) ./ scale1; color = colors[k], linewidth = lw, label = name)
+            xs, dx = yearly_change(yr, x)
+            lines!(ax2, xs, dx ./ scale2; color = colors[k], linewidth = lw, label = name)
+            @info @sprintf("%s %-14s yearly change (%s): last 15 years mean %+.3f, last 3 years %s", var, name, unit2,
+                           mean(dx[max(1, end - 14):end]) / scale2, join([@sprintf("%+.3f", v / scale2) for v in dx[end-2:end]], " "))
+        end
+        hlines!(ax2, [0]; color = :gray, linestyle = :dash)
+        legend_axis = ax1
+    end
+    if !isnothing(legend_axis)
+        Legend(fig[1:2, 3], legend_axis)
+        save(joinpath(FIGDIR, "timeseries_OHC_OSC_bands.png"), fig, px_per_unit = 2)
+        @info "saved timeseries_OHC_OSC_bands"
+    end
+end
+
 #####
 ##### Hovmöllers (0.25° zonal means)
 #####
