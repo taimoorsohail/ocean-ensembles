@@ -1,0 +1,93 @@
+#!/bin/bash
+#PBS -P v46
+#PBS -q gpuhopper
+#PBS -l ngpus=2
+#PBS -l ncpus=24
+#PBS -l mem=240GB
+#PBS -l jobfs=20GB
+#PBS -l walltime=24:00:00
+#PBS -l storage=scratch/v46+gdata/e14+gdata/qv56
+#PBS -l wd
+#PBS -W umask=027
+#PBS -j oe
+#PBS -o /scratch/v46/txs156/ne-runs/outputs/IAF_logs/
+#
+# One 24-hour job running two IAF ensemble members side by side on Gadi, one member per H200.
+# Two members share a job because Gadi lets one user run at most 6 jobs at once; the 1/12° run takes one.
+# Each member is the same model and code as on Spartan (IAF_sxtdeg_member.jl); only the paths differ.
+#
+# Submit the first job of a pair with (the -N name is just a label):
+#     qsub -N IAF_m15_16 -v MEMBERS="IAF_m15 IAF_m16" $GD/gadi-ensembles/experiments/iaf/gadi/iaf_pair_job.pbs
+# Each member needs $SC/outputs/<member>/seed.txt first (copy_seeds_to_gadi.sh writes it).
+#
+# The job queues its own successor as soon as it starts (afterany), so the next job waits in the queue
+# while this one computes. A member is skipped when:
+#   * it has reached the end of 2019 ($SC/outputs/<member>/DONE);
+#   * $SC/outputs/<member>/STOP or $SC/outputs/IAF_logs/STOP_ALL exists;
+#   * three of its runs in a row ended without a new checkpoint (a crash loop; delete <member>/failures
+#     after fixing the problem).
+# When no member of the pair is left to run, the successor is cancelled and the chain ends.
+source /g/data/e14/txs156/ne-runs/env.sh
+set -u
+MEMBERS=${MEMBERS:?pass the members with qsub -v MEMBERS="IAF_m15 IAF_m16"}
+SELF=$GD/gadi-ensembles/experiments/iaf/gadi/iaf_pair_job.pbs
+LOGS=$SC/outputs/IAF_logs; mkdir -p $LOGS
+export OUTPUT_ROOT=$SC/outputs JRA55_IAF_DIR=$GD/data/JRA55-do-1-5-0
+log() { echo "$(date '+%F %T') [${PBS_JOBID%%.*} $(hostname -s)] $*" | tee -a $SC/outputs/$1/chain.log; }
+
+runnable() {   # runnable <member>: true if this member should run in this job
+    local out=$SC/outputs/$1
+    [ -e $out/DONE ] && return 1
+    [ -e $out/STOP ] || [ -e $LOGS/STOP_ALL ] && return 1
+    [ "$(cat $out/failures 2>/dev/null || echo 0)" -ge 3 ] && return 1
+    return 0
+}
+todo=(); for m in $MEMBERS; do runnable $m && todo+=($m) || log $m "not run (DONE, STOP or three failed runs)"; done
+[ ${#todo[@]} -eq 0 ] && { echo "no member of '$MEMBERS' left to run; chain ends"; exit 0; }
+
+# Successor first, so it is queued for the whole time this job runs
+next=$(qsub -N ${PBS_JOBNAME} -W depend=afterany:$PBS_JOBID -v MEMBERS="$MEMBERS" $SELF)
+for m in "${todo[@]}"; do log $m "next job $next queued"; done
+
+# Upload finished output and archived checkpoints to Mediaflux (one archiver at a time)
+qstat -u $USER 2>/dev/null | grep -q ne_archive || qsub $GD/jobs/archive.pbs > /dev/null
+
+start=$(date +%s)
+wall=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.walltime = //p'); IFS=: read h mi s <<< "$wall"
+export JOB_END=$(( start + 10#$h*3600 + 10#$mi*60 + 10#$s ))
+
+newest_checkpoint() { ls -t $SC/outputs/$1/IAF_sxtdeg_checkpoint_iteration*.jld2 2>/dev/null | head -1; }
+declare -A before pid
+gpu=0
+cd $GD/gadi-ensembles/experiments/submission_scripts
+for m in "${todo[@]}"; do
+    out=$SC/outputs/$m; mkdir -p $out
+    run_id=$(( $(cat $out/last_run_id 2>/dev/null || echo 0) + 1 )); echo $run_id > $out/last_run_id
+    before[$m]=$(newest_checkpoint $m)
+    log $m "run $run_id starting on GPU $gpu ($(nvidia-smi -i $gpu --query-gpu=name --format=csv,noheader)) from ${before[$m]:-the seed} (model date $(cat $out/model_date.txt 2>/dev/null || echo 'not started'))"
+    CUDA_VISIBLE_DEVICES=$gpu MEMBER=$m RUN_ID=$run_id \
+        julia --project $GD/gadi-ensembles/experiments/IAF_sxtdeg_member.jl > $out/${m}_run$(printf %04d $run_id).log 2>&1 &
+    pid[$m]=$!
+    gpu=$((gpu + 1))
+    sleep 60   # stagger the start so the two members do not load the same files at the same moment
+done
+nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv -l 600 > $LOGS/${PBS_JOBID%%.*}_gpu.csv 2>&1 &
+
+left=0
+for m in "${todo[@]}"; do
+    wait ${pid[$m]}; status=$?
+    out=$SC/outputs/$m; after=$(newest_checkpoint $m)
+    if [ -n "$after" ] && [ "$after" != "${before[$m]}" ]; then
+        echo 0 > $out/failures
+        log $m "run ended (julia exit $status); model date $(cat $out/model_date.txt 2>/dev/null); checkpoint $(basename $after)"
+    else
+        fails=$(( $(cat $out/failures 2>/dev/null || echo 0) + 1 )); echo $fails > $out/failures
+        log $m "run ended (julia exit $status) WITHOUT a new checkpoint ($fails in a row)"
+    fi
+    [ -e $out/DONE ] && log $m "member reached the end of 2019"
+    runnable $m && left=$((left + 1))
+done
+if [ $left -eq 0 ]; then
+    qdel $next
+    echo "no member of '$MEMBERS' left to run; successor $next cancelled"
+fi

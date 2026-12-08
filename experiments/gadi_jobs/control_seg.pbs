@@ -1,0 +1,40 @@
+#!/bin/bash
+#PBS -P v46
+#PBS -q gpuhopper
+#PBS -l ngpus=1
+#PBS -l ncpus=12
+#PBS -l mem=120GB
+#PBS -l jobfs=20GB
+#PBS -l walltime=48:00:00
+#PBS -l storage=scratch/v46+gdata/e14
+#PBS -l wd
+#PBS -W umask=027
+#PBS -N control_seg
+#PBS -j oe
+#PBS -o /scratch/v46/txs156/ne-runs/outputs/RYF_control/
+# Kept in git (gadi-ensembles/experiments/gadi_jobs); $GD/jobs/control_seg.pbs on Gadi is a link to this file.
+# One 48 h segment of the 1/6° RYF control on 1 H200. Takes the next run id from last_run_id, continues from
+# the newest checkpoint (Δt 45 min, to 100 model years) and stops 20 min before the walltime ends after
+# writing a checkpoint. Same settings as Spartan's control_hold_runner.sh.
+# Submit:  qsub $GD/jobs/control_seg.pbs
+# Log:     $SC/outputs/RYF_control/gadi_<jobid>_run<N>.log
+source /g/data/e14/txs156/ne-runs/env.sh
+set -u
+export RUN_NAME=RYF_control OUTPUT_ROOT=$SC/outputs NOTES_DIR=$SC/notes/RYF_control
+OUT=$OUTPUT_ROOT/$RUN_NAME; mkdir -p $NOTES_DIR $OUT
+start=$(date +%s)
+wall=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.walltime = //p'); IFS=: read h m s <<< "$wall"
+export JOB_END=$(( start + 10#$h*3600 + 10#$m*60 + 10#$s ))
+run_id=$(( $(cat $OUT/last_run_id) + 1 )); echo $run_id > $OUT/last_run_id
+LOG=$OUT/gadi_${PBS_JOBID%%.*}_run${run_id}.log
+qstat -u $USER 2>/dev/null | grep -q ne_archive || qsub $GD/jobs/archive.pbs > /dev/null
+nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv -l 300 > ${LOG%.log}_gpumem.csv 2>&1 &
+echo "$(date) job $PBS_JOBID control run $run_id on $(hostname), ends $(date -d @$JOB_END)" | tee -a $LOG
+cd $GD/gadi-ensembles/experiments/submission_scripts
+julia --project -e '
+include(joinpath(ENV["GD"], "gadi-ensembles", "experiments", "RYF_sxtdeg_serial.jl"))
+state = build_simulation(GPU(), parse(Int, ARGS[1]); add_outputs=true)
+run_segment!(state; pickup=true, Δt=45minutes, stop_time=100*365days,
+             wall_time_limit=parse(Int, ENV["JOB_END"]) - time() - 20*60)
+' $run_id 2>&1 | tee -a $LOG
+echo "$(date) control run $run_id ended (exit ${PIPESTATUS[0]})" | tee -a $LOG

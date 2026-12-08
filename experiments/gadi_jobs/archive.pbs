@@ -1,0 +1,103 @@
+#!/bin/bash
+#PBS -P v46
+#PBS -q copyq
+#PBS -l ncpus=1
+#PBS -l mem=8GB
+#PBS -l walltime=10:00:00
+#PBS -l storage=scratch/v46+gdata/e14
+#PBS -l wd
+#PBS -W umask=027
+#PBS -N ne_archive
+#PBS -j oe
+#PBS -o /scratch/v46/txs156/ne-runs/archive_logs/
+# Kept in git (gadi-ensembles/experiments/gadi_jobs); $GD/jobs/archive.pbs on Gadi is a link to this file.
+#
+# Moves finished run output from Gadi /scratch to Mediaflux, then deletes it on Gadi. One pass over every
+# run folder in $SC/outputs (RYF_twelfth, RYF_control, ...):
+#   * 1/12° Zarr stores (folders, *_runNNNN.zarr): finished when a later run exists or the run's log says
+#     "run N ended". Packed into one tar (same file count checked), uploaded, size checked on Mediaflux,
+#     then the store and the tar are deleted.
+#   * 1/6° .jld2 output files (*_runNNNN_partM.jld2): finished when a later part of the same stream or a later
+#     run exists (same rule as Spartan's storage_watcher.sh). Uploaded as they are, size checked, deleted.
+#   * checkpoints_to_archive/*: uploaded, size checked, deleted (the run keeps its newest checkpoint itself).
+# Mediaflux is used only at the exact paths below (uploads, and asset.get of the uploaded file); never a search.
+# Credentials: ~/.Arcitecta/mflux.cfg on Gadi (a token, never a password). Without it nothing is touched.
+# Submit by hand with:  qsub $GD/jobs/archive.pbs     (run jobs also submit it when they start)
+source /g/data/e14/txs156/ne-runs/env.sh > /dev/null 2>&1
+module load java/jdk-17.0.2 > /dev/null 2>&1
+set -u
+export PATH=$GD/unimelb-mf-clients/bin/unix:$PATH
+MFP=/projects/proj-6700_oceanensembles-1128.4.1306/tsohail
+declare -A MFROOT=( [RYF_twelfth]=$MFP/RYF_twelfth [RYF_control]=$MFP/RYF_sxtdeg/RYF_control )
+A=$SC/archive_logs; mkdir -p $A/mf_logs
+LOG=$A/archive.log; MANIFEST=$A/manifest.tsv
+log() { echo "$(date '+%F %T') [${PBS_JOBID:-manual}] $*" | tee -a "$LOG"; }
+
+[ -s ~/.Arcitecta/mflux.cfg ] || { log "no ~/.Arcitecta/mflux.cfg on Gadi; nothing done"; exit 1; }
+
+# One archiver at a time (mkdir is atomic). A lock left by a job that has ended is stale.
+LOCK=$A/lock.d
+if ! mkdir $LOCK 2>/dev/null; then
+    owner=$(cat $LOCK/owner 2>/dev/null)
+    if [ -n "$owner" ] && qstat "$owner" > /dev/null 2>&1; then log "archiver $owner still running; exiting"; exit 0; fi
+    log "removing stale lock of $owner"; rm -rf $LOCK; mkdir $LOCK || exit 0
+fi
+echo "${PBS_JOBID:-$$}" > $LOCK/owner
+trap 'rm -rf $LOCK' EXIT
+
+mf_size() { aterm --app exec asset.get :id "path=$1" :xpath -ename size content/size 2>/dev/null | grep -o '"[0-9]*"' | tr -d '"'; }
+upload_verified() {   # upload_verified <mediaflux collection> <file>
+    local dest=$1 f=$2 ls rs
+    unimelb-mf-upload --csum-check --nb-workers 4 --split --create-parents --quiet \
+        --log-dir $A/mf_logs --dest "$dest" "$f" > $A/last_upload.txt 2>&1
+    ls=$(stat -c %s "$f"); rs=$(mf_size "$dest/$(basename "$f")")
+    if [ "$ls" = "$rs" ]; then
+        printf '%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$(basename "$f")" "$ls" "$dest" >> $MANIFEST; return 0
+    fi
+    log "upload check FAILED for $(basename "$f") (local $ls, Mediaflux ${rs:-missing}); kept on Gadi"; return 1
+}
+run_of()  { basename "$1" | grep -oE '_run[0-9]+' | grep -oE '[0-9]+' | sed 's/^0*//'; }
+part_of() { basename "$1" .jld2 | grep -oE '_part[0-9]+$' | grep -oE '[0-9]+' || echo 0; }
+stem_of() { basename "$1" .jld2 | sed -E 's/_part[0-9]+$//'; }
+
+shopt -s nullglob
+for rundir in $SC/outputs/*/; do
+    run=$(basename $rundir); mf=${MFROOT[$run]:-$MFP/$run}
+    [ "$run" = IAF_logs ] && continue
+    # IAF members go next to the control, at the same Mediaflux paths Spartan's storage_watcher.sh uses
+    [[ $run == IAF_m* ]] && mf=$MFP/RYF_sxtdeg/$run
+    # Highest run id present, and run ids whose log says they ended
+    max_run=0
+    for f in $rundir*_run[0-9]*; do r=$(run_of "$f"); [ -n "$r" ] && [ "$r" -gt "$max_run" ] && max_run=$r; done
+    ended=$(grep -ho 'run [0-9]* ended' $rundir*.log 2>/dev/null | awk '{print $2}' | sort -u)
+
+    # 1. Zarr stores
+    for st in $rundir*_run[0-9]*.zarr; do
+        r=$(run_of "$st")
+        { [ "$r" -lt "$max_run" ] || grep -qx "$r" <<< "$ended"; } || continue
+        name=$(basename $st); tarf=$SC/archive_staging/$name.tar; mkdir -p $SC/archive_staging
+        n_store=$(find $st -type f | wc -l)
+        tar -C $rundir -cf $tarf $name || { log "$run: tar of $name failed"; rm -f $tarf; continue; }
+        n_tar=$(tar -tf $tarf | grep -vc '/$')
+        [ "$n_tar" = "$n_store" ] || { log "$run: $name tar has $n_tar files, store has $n_store; kept"; rm -f $tarf; continue; }
+        if upload_verified $mf/raw $tarf; then
+            rm -rf $st && log "$run: $name on Mediaflux ($n_tar files, $(stat -c %s $tarf) B); deleted on Gadi"
+        fi
+        rm -f $tarf
+    done
+
+    # 2. Finished .jld2 output files (not checkpoints)
+    outs=(); for f in $rundir*_run[0-9]*.jld2; do [[ $(basename $f) == *checkpoint* ]] || outs+=($f); done
+    for f in "${outs[@]}"; do
+        s=$(stem_of $f); p=$(part_of $f); r=$(run_of $f); newer=0
+        for g in "${outs[@]}"; do [ "$(stem_of $g)" = "$s" ] && [ "$(part_of $g)" -gt "$p" ] && newer=1; done
+        { [ $newer = 1 ] || [ "$r" -lt "$max_run" ]; } || continue
+        upload_verified $mf/raw $f && rm -f $f && log "$run: $(basename $f) on Mediaflux; deleted on Gadi"
+    done
+
+    # 3. Checkpoints the run marked for archiving
+    for c in $rundir/checkpoints_to_archive/*.jld2; do
+        upload_verified $mf/checkpoints $c && rm -f $c && log "$run: checkpoint $(basename $c) on Mediaflux; deleted on Gadi"
+    done
+done
+log "pass done. $(lquota 2>/dev/null | grep 'v46 scratch' | tr -s ' ')"
