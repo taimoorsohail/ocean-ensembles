@@ -1,0 +1,38 @@
+#!/bin/bash
+#SBATCH -p gpu-h100,gpu-a100
+#SBATCH -N 2
+#SBATCH --ntasks-per-node=1
+#SBATCH --gres=gpu:3
+#SBATCH -c 12
+#SBATCH --mem=240G
+#SBATCH --time=7-00:00:00
+#SBATCH --output=/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs/IAF_logs/%x_%j.out
+#
+# A 7-day, 6-GPU job (3 GPUs on each of 2 nodes) running six IAF members, one per GPU, with hold_members.sh.
+# Spartan allows 2 running 7-day jobs per user and 12 H100 GPUs per user (48 A100), so two of these jobs
+# give 12 GPUs; either partition is accepted (all GPUs are 80 GB).
+#
+# The members are read when the job starts, from outputs/IAF_logs/hold_plan_<plan>.txt (pass PLAN with
+# sbatch --export=PLAN=A): line 1 lists the 3 member numbers for the first node, line 2 the 3 for the second,
+# e.g. "3 4 5" and "13 14 6". The plan can be edited until the job starts. Each line may have fewer numbers;
+# the word "control" is not handled here (the control is run by hand in an interactive hold).
+# Members that already have a queued or running chain job are refused by hold_members.sh; cancel those first.
+set -u
+PLAN=${PLAN:?pass PLAN, e.g. sbatch --export=PLAN=A iaf_hold_job.sh}
+ROOT=/data/gpfs/projects/punim2499/taimoor/gadi-ensembles
+PLANFILE=$ROOT/outputs/IAF_logs/hold_plan_$PLAN.txt
+[ -s $PLANFILE ] || { echo "no plan file $PLANFILE"; exit 1; }
+mapfile -t nodes < <(scontrol show hostnames $SLURM_JOB_NODELIST)
+mapfile -t lines < $PLANFILE
+echo "$(date) job $SLURM_JOB_ID plan $PLAN on ${nodes[*]}: node 1 [${lines[0]:-}] node 2 [${lines[1]:-}]"
+
+# One job step per node, each with that node's 3 GPUs, running hold_members.sh for that node's members
+for k in 0 1; do
+    members=${lines[$k]:-}
+    [ -z "$members" ] && continue
+    srun -N1 -n1 -w ${nodes[$k]} --gres=gpu:3 -c 12 --mem=0 --exact \
+        bash $ROOT/experiments/iaf/hold_members.sh $SLURM_JOB_ID $members \
+        > $ROOT/outputs/IAF_logs/hold_${SLURM_JOB_ID}_node$((k + 1)).log 2>&1 &
+done
+wait
+echo "$(date) job $SLURM_JOB_ID: all members stopped"
