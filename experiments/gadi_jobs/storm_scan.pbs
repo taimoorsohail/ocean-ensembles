@@ -12,6 +12,10 @@
 # Scans the JRA55-do winds over shallow shelves for 1958-2019 (analysis/storm_scan.jl).
 # Submit with:  qsub $GD/gadi-ensembles/experiments/gadi_jobs/storm_scan.pbs
 source /g/data/e14/txs156/ne-runs/env.sh > /dev/null 2>&1
+# env.sh loads Gadi's system OpenMPI (for the 1/12° run). Its libraries break the Julia packages' own MPI
+# library (HDF5_jll fails to load), so remove them, as control_seg.pbs does.
+module unload openmpi
+export LD_LIBRARY_PATH=$(echo $LD_LIBRARY_PATH | tr : '\n' | grep -v 'mpishim\|openmpi' | paste -sd:)
 cd $GD/gadi-ensembles/experiments/submission_scripts
 julia --project -t 12 $GD/gadi-ensembles/analysis/storm_scan.jl \
     $SC/postprocessed/grid_coords.jld2 $SC/notes/storm_scan.csv ${FIRST_YEAR:-1958} ${LAST_YEAR:-2019}

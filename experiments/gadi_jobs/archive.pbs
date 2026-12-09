@@ -25,6 +25,10 @@
 # Submit by hand with:  qsub $GD/jobs/archive.pbs     (run jobs also submit it when they start)
 source /g/data/e14/txs156/ne-runs/env.sh > /dev/null 2>&1
 module load java/jdk-17.0.2 > /dev/null 2>&1
+# env.sh loads Gadi's system OpenMPI (for the 1/12° run). Its libraries break the Julia packages' own MPI
+# library (HDF5_jll fails to load), so remove them, as control_seg.pbs does.
+module unload openmpi
+export LD_LIBRARY_PATH=$(echo $LD_LIBRARY_PATH | tr : '\n' | grep -v 'mpishim\|openmpi' | paste -sd:)
 set -u
 export PATH=$GD/unimelb-mf-clients/bin/unix:$PATH
 MFP=/projects/proj-6700_oceanensembles-1128.4.1306/tsohail
