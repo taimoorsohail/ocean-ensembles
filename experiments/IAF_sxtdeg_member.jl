@@ -35,12 +35,43 @@ checkpoint_interval = TimeInterval(30days)   # ~30 min of computing; every job a
 checkpoint_archive_stride = 12               # every 12th checkpoint (360 days, ~yearly) goes to Mediaflux
 
 const member_Δt = 45minutes
+
+# Shorter time steps through storms that blow the model up at 45 minutes: (first day, end day, time step).
+# Every member uses the same table, so they all step the same way through the same dates.
+#   * Hurricane Carla (landfall in Texas on 11 Sep 1961) drove 5-10 m/s surface currents over the 25-70 m
+#     deep Texas shelf: a CFL of 1.6-2.0 at 45 minutes. m01, m02, m11 and m12 all blew up there (2026-12-09).
+const storm_time_steps = [(DateTime(1961, 9, 1), DateTime(1961, 9, 20), 15minutes)]
 # IAF_STOP_DATE (e.g. "1959-03-17") stops a run early, for tests; members run to the start of 2020
 const iaf_end_date = DateTime(get(ENV, "IAF_STOP_DATE", "2020-01-01"))
 const iaf_stop_time = Dates.value(Millisecond(iaf_end_date - iaf_reference_date)) / 1000   # seconds
 const job_end_margin = 15 * 60               # seconds left at the end of the job to write the last checkpoint
 
 model_date(t) = iaf_reference_date + Millisecond(round(Int, 1000 * t))
+
+# The time step for model time t (seconds): shorter inside a storm window, 45 minutes otherwise
+function member_time_step(t)
+    date = model_date(t)
+    for (first_day, end_day, Δt) in storm_time_steps
+        first_day <= date < end_day && return Δt
+    end
+    return member_Δt
+end
+
+# A callback that sets the time step from the model date before every step. Oceananigans calls
+# `initialize!` before the first step of a run, so a run restarted inside a storm window starts
+# with the short step too (restoring a checkpoint does not set the time step).
+struct StormTimeStep end
+
+function (::StormTimeStep)(simulation)
+    Δt = member_time_step(simulation.model.clock.time)
+    if Δt != simulation.Δt
+        @info "Time step set to $(prettytime(Δt)) at $(model_date(simulation.model.clock.time))"
+        simulation.Δt = Δt
+    end
+    return nothing
+end
+
+Oceananigans.initialize!(storm_time_step::StormTimeStep, simulation) = storm_time_step(simulation)
 
 """
     start_from_seed!(simulation, seed_file, start_time)
@@ -158,6 +189,7 @@ function run_member_job()
     state = build_simulation(GPU(), run_id; add_outputs=true, forcing=:IAF)
     write_model_date = add_model_date_file!(state.simulation)
     add_output_window_alignment!(state.simulation, state.ocean.output_writers)
+    state.simulation.callbacks[:storm_time_step] = Callback(StormTimeStep(), IterationInterval(1))
 
     candidates = checkpoint_candidates(default_checkpoint_prefix)
     latest = latest_valid_checkpoint(default_checkpoint_prefix)
