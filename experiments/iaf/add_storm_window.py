@@ -64,7 +64,7 @@ def windows(path):
     for line in lines:
         fields = line.split("#")[0].split()
         if len(fields) == 3:
-            found.append((datetime.fromisoformat(fields[0]), datetime.fromisoformat(fields[1]), float(fields[2])))
+            found.append((datetime.strptime(fields[0], "%Y-%m-%d"), datetime.strptime(fields[1], "%Y-%m-%d"), float(fields[2])))
     return found
 
 
