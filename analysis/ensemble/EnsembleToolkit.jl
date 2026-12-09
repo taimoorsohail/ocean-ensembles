@@ -217,7 +217,14 @@ function accumulate_file!(member, file)
             path = pending_path(t, cohort)
             p = load_pending(path)
             !isnothing(p) && member in p.members && (push!(ledger.used, t); continue)
-            save_pending(path, add_member(p, member, read_record(fh, key)))
+            fields = read_record(fh, key)
+            # A record with NaNs over the ocean (written while a run blew up) is never added, and not marked used,
+            # so the clean record of a rerun of the same window can take its place
+            if any(v -> !all(isfinite, fields[v][ocean_mask()]), ENSEMBLE_VARS)
+                @warn "$member: record at $(model_date(t)) has NaNs; not added to the ensemble"
+                continue
+            end
+            save_pending(path, add_member(p, member, fields))
             push!(ledger.used, t); added += 1
         end
     end
@@ -578,6 +585,7 @@ function overturning_series(run; latitude = 26.5, basin = 2, coordinate = :depth
                     else
                         value = maximum(cumsum(Float64.(fh["$r/psi_sigma2"][n, :, basin])))
                     end
+                    isfinite(value) || continue                     # a record written while a run blew up
                     push!(t, fh["$r/time"]); push!(ψ, value / 1e6); push!(seconds, fh["$r/depth_seconds"])
                 end
             end

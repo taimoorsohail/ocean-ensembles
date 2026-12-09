@@ -66,8 +66,22 @@ function process(file, coords)
     # A file opened just before a split (e.g. at a restart) can hold no records; nothing to reduce
     haskey(fh, "timeseries/t") || (close(fh); return nothing)
     iters = record_keys(fh)
-    times = [Float64(fh["timeseries/t/$i"]) for i in iters]
     names = filter(n -> n != "t", collect(keys(fh["timeseries"])))
+    # Records with NaNs (written while a run blew up, before its NaN check stopped it) are left out of everything:
+    # one such record would turn a whole annual or seasonal mean into NaN. A record is bad if a scalar output, or
+    # the first map output anywhere over the ocean, is not finite.
+    maps = [n for n in names if length(fh["timeseries/$n/$(iters[1])"]) > 1]
+    scalars = setdiff(names, maps)
+    ocean = bottom .< -0.5
+    bad(i) = any(n -> !isfinite(only(fh["timeseries/$n/$i"])), scalars) ||
+             (!isempty(maps) && !all(isfinite, fh["timeseries/$(maps[1])/$i"][:, 1:Ny, 1][ocean]))
+    dropped = filter(bad, iters)
+    if !isempty(dropped)
+        @warn "$(basename(file)): $(length(dropped)) record(s) with NaNs left out" iterations=dropped
+        iters = setdiff(iters, dropped)
+        isempty(iters) && (close(fh); return nothing)
+    end
+    times = [Float64(fh["timeseries/t/$i"]) for i in iters]
     spacing = length(times) > 2 ? sort(diff(times))[cld(length(times) - 1, 2)] : Inf
     partial_first = length(times) > 2 && times[2] - times[1] < 0.9 * spacing
 
