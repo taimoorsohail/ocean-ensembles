@@ -40,7 +40,28 @@ const member_Δt = 45minutes
 # Every member uses the same table, so they all step the same way through the same dates.
 #   * Hurricane Carla (landfall in Texas on 11 Sep 1961) drove 5-10 m/s surface currents over the 25-70 m
 #     deep Texas shelf: a CFL of 1.6-2.0 at 45 minutes. m01, m02, m11 and m12 all blew up there (2026-12-09).
-const storm_time_steps = [(DateTime(1961, 9, 1), DateTime(1961, 9, 20), 15minutes)]
+const built_in_storm_time_steps = [(DateTime(1961, 9, 1), DateTime(1961, 9, 20), 15minutes)]
+
+# More windows come from the shared table outputs/IAF_logs/storm_windows.txt, one per line:
+#     <first day> <end day> <time step in minutes>   # why
+# iaf/add_storm_window.py adds a line when a run blows up, so the next try steps through more carefully.
+# The table is read when a run starts; sync_from_gadi.sh keeps Spartan's and Gadi's tables the same.
+const storm_windows_file = joinpath(get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs"),
+                                    "IAF_logs", "storm_windows.txt")
+
+function read_storm_windows(file)
+    windows = Tuple{DateTime, DateTime, Float64}[]
+    isfile(file) || return windows
+    for line in eachline(file)
+        fields = split(first(split(line, "#")))
+        length(fields) == 3 || continue
+        push!(windows, (DateTime(fields[1]), DateTime(fields[2]), parse(Float64, fields[3]) * minutes))
+    end
+    return windows
+end
+
+const storm_time_steps = vcat(built_in_storm_time_steps, read_storm_windows(storm_windows_file))
+@info "Storm windows with a shorter time step" storm_time_steps
 # IAF_STOP_DATE (e.g. "1959-03-17") stops a run early, for tests; members run to the start of 2020
 const iaf_end_date = DateTime(get(ENV, "IAF_STOP_DATE", "2020-01-01"))
 const iaf_stop_time = Dates.value(Millisecond(iaf_end_date - iaf_reference_date)) / 1000   # seconds
@@ -48,13 +69,14 @@ const job_end_margin = 15 * 60               # seconds left at the end of the jo
 
 model_date(t) = iaf_reference_date + Millisecond(round(Int, 1000 * t))
 
-# The time step for model time t (seconds): shorter inside a storm window, 45 minutes otherwise
+# The time step for model time t (seconds): the shortest of the storm windows the date is in, 45 minutes otherwise
 function member_time_step(t)
     date = model_date(t)
-    for (first_day, end_day, Δt) in storm_time_steps
-        first_day <= date < end_day && return Δt
+    Δt = member_Δt
+    for (first_day, end_day, window_Δt) in storm_time_steps
+        first_day <= date < end_day && (Δt = min(Δt, window_Δt))
     end
-    return member_Δt
+    return Δt
 end
 
 # A callback that sets the time step from the model date before every step. Oceananigans calls

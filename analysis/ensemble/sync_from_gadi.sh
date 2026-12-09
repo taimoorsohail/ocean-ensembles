@@ -33,4 +33,12 @@ for m in $($G gadi "cd $SC/outputs && ls -d IAF_m[0-9][0-9] 2>/dev/null" 2>/dev/
     mkdir -p $OUT/$m
     rsync -a --include='latitude_transports*.jld2' --include='DONE' --exclude='*' -e "$G" gadi:$SC/outputs/$m/ $OUT/$m/ 2>&1 | quiet
 done
+# Storm windows (outputs/IAF_logs/storm_windows.txt, added by add_storm_window.py when a run blows up): each
+# machine gets the lines it is missing from the other, so a storm found on one protects the members on both.
+# Lines are only ever appended, never rewritten, so a window added during the sync is not lost.
+T=$OUT/IAF_logs/storm_windows.txt; touch $T
+gadi_table=$($G gadi "cat $SC/outputs/IAF_logs/storm_windows.txt 2>/dev/null" 2>/dev/null | quiet | grep -v '^$')
+[ -n "$gadi_table" ] && grep -vxF -f $T <<< "$gadi_table" >> $T
+to_gadi=$(grep -vxF -f <(echo "$gadi_table") $T | grep -v '^$')
+[ -n "$to_gadi" ] && $G gadi "cat >> $SC/outputs/IAF_logs/storm_windows.txt" <<< "$to_gadi" > /dev/null 2>&1
 echo "synced from Gadi: ${members:-no members}"

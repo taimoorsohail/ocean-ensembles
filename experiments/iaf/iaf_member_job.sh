@@ -14,6 +14,8 @@
 #   * outputs/<member>/STOP or outputs/IAF_logs/STOP_ALL exists (touch it to pause; delete it and
 #     resubmit to carry on);
 #   * three jobs in a row have ended without writing a new checkpoint (a crash loop); see the member's logs.
+# A job that blows up (NaNs) adds a short-time-step window to outputs/IAF_logs/storm_windows.txt
+# (add_storm_window.py), so the next job steps through that stretch at 15 minutes, then 7.5 minutes.
 # Submit the first job of each member with setup_members.sh.
 set -u
 MEMBER=${MEMBER:?set MEMBER, e.g. sbatch --export=MEMBER=IAF_m01}
@@ -65,6 +67,8 @@ if [ -n "$after" ] && [ "$after" != "$before" ]; then
 else
     fails=$(( $(cat $OUT/failures 2>/dev/null || echo 0) + 1 )); echo $fails > $OUT/failures
     log "run $RUN_ID ended (julia exit $status) WITHOUT a new checkpoint ($fails in a row)"
+    # A blow-up (NaNs) gets a short-time-step window in the shared storm table, so the next job steps through it
+    python3 $ROOT/experiments/iaf/add_storm_window.py $OUT/${MEMBER}_run$(printf %04d $RUN_ID).log $LOGS/storm_windows.txt 2>&1 | while read -r line; do log "$line"; done
     if [ $fails -ge 3 ]; then scancel $next; log "three failed runs in a row: chain stopped (see ${MEMBER}_run*.log)"; fi
 fi
 [ -e $OUT/DONE ] && { scancel $next; log "member reached the end of 2019"; }

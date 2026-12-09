@@ -26,6 +26,8 @@
 #   * $SC/outputs/<member>/STOP or $SC/outputs/IAF_logs/STOP_ALL exists;
 #   * three of its runs in a row ended without a new checkpoint (a crash loop; delete <member>/failures
 #     after fixing the problem).
+# A run that blows up (NaNs) adds a short-time-step window to $SC/outputs/IAF_logs/storm_windows.txt and
+# the member tries again within the job (see run_member below).
 # When no member of the pair is left to run, the successor is cancelled and the chain ends.
 source /g/data/e14/txs156/ne-runs/env.sh
 # These runs use one GPU each and Julia's own bundled MPI library (the project's MPIPreferences say OpenMPI_jll).
@@ -62,18 +64,41 @@ wall=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.walltime = //p'); IFS=: r
 export JOB_END=$(( start + 10#$h*3600 + 10#$mi*60 + 10#$s ))
 
 newest_checkpoint() { ls -t $SC/outputs/$1/IAF_sxtdeg_checkpoint_iteration*.jld2 2>/dev/null | head -1; }
-declare -A before pid
+
+# Runs one member on one GPU until the job ends. A run that blows up (NaNs) adds a short-time-step window to the
+# shared storm table ($LOGS/storm_windows.txt, add_storm_window.py) and the member tries again in this job, if more
+# than an hour is left; otherwise the GPU would sit idle until the job ends.
+run_member() {   # run_member <member> <gpu>
+    local m=$1 gpu=$2 out=$SC/outputs/$1 run_id before after status fails
+    while runnable $m; do
+        run_id=$(( $(cat $out/last_run_id 2>/dev/null || echo 0) + 1 )); echo $run_id > $out/last_run_id
+        before=$(newest_checkpoint $m)
+        log $m "run $run_id starting on GPU $gpu ($(nvidia-smi -i $gpu --query-gpu=name --format=csv,noheader)) from ${before:-the seed} (model date $(cat $out/model_date.txt 2>/dev/null || echo 'not started'))"
+        # Julia's output goes through a pipe: written straight to a file it is held back and the log stays empty
+        ( export CUDA_VISIBLE_DEVICES=$gpu MEMBER=$m RUN_ID=$run_id
+          julia --project $GD/gadi-ensembles/experiments/IAF_sxtdeg_member.jl 2>&1 | cat > $out/${m}_run$(printf %04d $run_id).log
+          exit ${PIPESTATUS[0]} )
+        status=$?; after=$(newest_checkpoint $m)
+        if [ -n "$after" ] && [ "$after" != "$before" ]; then
+            echo 0 > $out/failures
+            log $m "run ended (julia exit $status); model date $(cat $out/model_date.txt 2>/dev/null); checkpoint $(basename $after)"
+            return   # a run that checkpoints runs until the job's time is nearly up
+        fi
+        fails=$(( $(cat $out/failures 2>/dev/null || echo 0) + 1 )); echo $fails > $out/failures
+        log $m "run ended (julia exit $status) WITHOUT a new checkpoint ($fails in a row)"
+        python3 $GD/gadi-ensembles/experiments/iaf/add_storm_window.py $out/${m}_run$(printf %04d $run_id).log $LOGS/storm_windows.txt > $out/storm_window.txt 2>&1
+        local added=$?; while read -r line; do log $m "$line"; done < $out/storm_window.txt
+        [ $added -eq 0 ] || return                                    # not a blow-up a shorter step can fix
+        [ $(( JOB_END - $(date +%s) )) -gt 3600 ] || return         # too little time left; the next job tries
+        sleep 30
+    done
+}
+
+declare -A pid
 gpu=0
 cd $GD/gadi-ensembles/experiments/submission_scripts
 for m in "${todo[@]}"; do
-    out=$SC/outputs/$m; mkdir -p $out
-    run_id=$(( $(cat $out/last_run_id 2>/dev/null || echo 0) + 1 )); echo $run_id > $out/last_run_id
-    before[$m]=$(newest_checkpoint $m)
-    log $m "run $run_id starting on GPU $gpu ($(nvidia-smi -i $gpu --query-gpu=name --format=csv,noheader)) from ${before[$m]:-the seed} (model date $(cat $out/model_date.txt 2>/dev/null || echo 'not started'))"
-    # Julia's output goes through a pipe: written straight to a file it is held back and the log stays empty
-    ( export CUDA_VISIBLE_DEVICES=$gpu MEMBER=$m RUN_ID=$run_id
-      julia --project $GD/gadi-ensembles/experiments/IAF_sxtdeg_member.jl 2>&1 | cat > $out/${m}_run$(printf %04d $run_id).log
-      exit ${PIPESTATUS[0]} ) &
+    run_member $m $gpu &
     pid[$m]=$!
     gpu=$((gpu + 1))
     sleep 60   # stagger the start so the two members do not load the same files at the same moment
@@ -82,15 +107,8 @@ nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv -l 600 > $
 
 left=0
 for m in "${todo[@]}"; do
-    wait ${pid[$m]}; status=$?
-    out=$SC/outputs/$m; after=$(newest_checkpoint $m)
-    if [ -n "$after" ] && [ "$after" != "${before[$m]}" ]; then
-        echo 0 > $out/failures
-        log $m "run ended (julia exit $status); model date $(cat $out/model_date.txt 2>/dev/null); checkpoint $(basename $after)"
-    else
-        fails=$(( $(cat $out/failures 2>/dev/null || echo 0) + 1 )); echo $fails > $out/failures
-        log $m "run ended (julia exit $status) WITHOUT a new checkpoint ($fails in a row)"
-    fi
+    wait ${pid[$m]}
+    out=$SC/outputs/$m
     [ -e $out/DONE ] && log $m "member reached the end of 2019"
     runnable $m && left=$((left + 1))
 done

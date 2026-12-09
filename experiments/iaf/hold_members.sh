@@ -7,7 +7,9 @@
 #
 # Each member runs in 24-hour segments: every segment restarts from the member's newest checkpoint, so a crash
 # costs at most one segment. A member stops when it reaches the end of 2019 (DONE), when outputs/<member>/STOP
-# or outputs/IAF_logs/STOP_ALL exists, or after three segments in a row without a new checkpoint.
+# or outputs/IAF_logs/STOP_ALL exists, or after three segments in a row without a new checkpoint. A segment that
+# blows up (NaNs) adds a short-time-step window to outputs/IAF_logs/storm_windows.txt (add_storm_window.py), so
+# the next try steps through that stretch at 15 minutes, then 7.5 minutes.
 # About 1 hour before the hold ends, each unfinished member is handed back to the 4-hour job chain
 # (setup_members.sh submits its next job), so it keeps going after the hold.
 # Log of each member: outputs/<member>/chain.log, as for the job chain.
@@ -64,6 +66,8 @@ run_member() {   # run_member <member number> <gpu index>
         else
             echo $(( $(cat $out/failures 2>/dev/null || echo 0) + 1 )) > $out/failures
             log "run $RUN_ID ended (julia exit $status) WITHOUT a new checkpoint"
+            # A blow-up (NaNs) gets a short-time-step window in the shared storm table, so the next try steps through it
+            python3 $ROOT/experiments/iaf/add_storm_window.py $out/${m}_run$(printf %04d $RUN_ID).log $LOGS/storm_windows.txt 2>&1 | while read -r line; do log "$line"; done
             sleep 60
         fi
     done
