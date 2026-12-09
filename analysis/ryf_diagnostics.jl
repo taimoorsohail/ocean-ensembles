@@ -591,15 +591,13 @@ function fig_amoc()
     for (r, (name, latitude, μ, σ, ref)) in enumerate(obs)
         ax = Axis(fig[r, 1]; title="Atlantic overturning: $name", xlabel="model year", ylabel="Sv")
         t, ψ = overturning_records((fh, rr, lat) -> max_depth_overturning(fh, rr, lat, latitude, 2))
-        _, ψσ = overturning_records((fh, rr, lat) -> max_sigma_overturning(fh, rr, lat, latitude, 2))
         hspan!(ax, μ - σ, μ + σ; color=(:gray, 0.25))
         hlines!(ax, μ; color=C_OBS, linestyle=:dash, label=ref)
-        lines!(ax, t ./ YR, ψ; color=C_NE, linewidth=2, label=@sprintf("model, depth space: max over depth (mean %.1f Sv)", mean(ψ)))
-        lines!(ax, t ./ YR, ψσ; color=:steelblue, linewidth=1.5, label=@sprintf("model, σ₂ space: max over σ₂ (mean %.1f Sv)", mean(ψσ)))
+        lines!(ax, t ./ YR, ψ; color=C_NE, linewidth=2, label=@sprintf("model: max over depth of ψ(z) (mean %.1f Sv)", mean(ψ)))
         axislegend(ax; position=:lb, framevisible=false, labelsize=11)
     end
-    footer!(fig, "5-day means across true latitude sections (staircases of faces on the tripolar grid, latitude_transports.jl), Atlantic + Arctic basin. Depth space: northward transport above each depth, maximum over depth. " *
-                 "σ₂ space: northward transport of water lighter than each σ₂, maximum over σ₂. An exact 34.5° S section (and OSNAP) comes from ocean_sections.jl once it is switched on.")
+    footer!(fig, "5-day means across true latitude sections (staircases of faces on the tripolar grid, latitude_transports.jl), Atlantic + Arctic basin. ψ(z): northward transport above each depth; " *
+                 "the overturning is its maximum over depth, as RAPID and SAMBA report it. An exact 34.5° S section (and OSNAP) comes from ocean_sections.jl once it is switched on.")
     save_out("08_amoc_rapid_samba.png", fig)
 end
 
