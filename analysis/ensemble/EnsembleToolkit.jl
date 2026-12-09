@@ -28,7 +28,7 @@ using Statistics
 export ROOT, OUTPUTS, POSTPROCESSED, ENSEMBLE_DIR, ENSEMBLE_VARS, COHORTS
 export members, cohort_of, seed_start, model_date, model_time, grid_coords, ocean_mask
 export accumulate_file!, finalize!, merge_incoming!, pending_dates, yearly_statistics, spread_series
-export run_series, overturning_series, ensemble_matrix
+export run_series, overturning_series, ensemble_matrix, preview!
 
 const ROOT = get(ENV, "ENSEMBLE_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles")
 const OUTPUTS = get(ENV, "ENSEMBLE_OUTPUTS", joinpath(ROOT, "outputs"))
@@ -271,8 +271,9 @@ end
 ##### Finalizing a date: yearly maps and spread time series
 #####
 
-yearly_path(cohort, y) = joinpath(ENSEMBLE_DIR, "yearly", string(cohort), @sprintf("year_%04d.jld2", y))
-series_path(y) = joinpath(ENSEMBLE_DIR, "series", @sprintf("year_%04d.jld2", y))
+# `root` is ENSEMBLE_DIR, or a preview folder (see preview!)
+yearly_path(cohort, y; root = ENSEMBLE_DIR) = joinpath(root, "yearly", string(cohort), @sprintf("year_%04d.jld2", y))
+series_path(y; root = ENSEMBLE_DIR) = joinpath(root, "series", @sprintf("year_%04d.jld2", y))
 
 # Every dataset of a JLD2 file, with nested group names joined by "/"
 function load_flat(path)
@@ -378,18 +379,75 @@ function finalize!(; exclude = split(get(ENV, "ENSEMBLE_EXCLUDE", "")))
     return done
 end
 
+"""
+    preview!(root; members, start = -Inf)
+
+Ensemble statistics of a chosen set of members, before every member has passed the dates: for each pending
+date at or after model time `start` whose 5-day statistics hold exactly `members` (all seed groups together),
+the yearly maps and spread time series are written to `root` in the same layout as the finalized ones (read
+them with `yearly_statistics(...; root)` and `spread_series(...; root)`). The pending files are only read, so
+the regular pipeline is not affected. Anything already in `root` is replaced. Returns the dates used.
+"""
+function preview!(root; members, start = -Inf)
+    rm(joinpath(root, "yearly"); recursive = true, force = true); rm(joinpath(root, "series"); recursive = true, force = true)
+    wanted = sort(collect(members))
+    pending = pending_dates()
+    weights = ifelse.(ocean_mask(), grid_coords()["area"], 0.0); bins = zonal_bins()
+    yearly = Dict{Tuple{Symbol, Int}, Dict{String, Any}}()   # kept in memory and saved once at the end
+    series = Dict{Int, Dict{String, Any}}()
+    used = Float64[]
+    for t in sort(unique(first.(keys(pending))))
+        t >= start || continue
+        by_cohort = Dict{Symbol, Any}()
+        for cohort in COHORTS
+            files = get(pending, (t, cohort), String[])
+            stats = reduce(combine, (load_pending(f) for f in files); init = nothing)
+            isnothing(stats) || (by_cohort[cohort] = stats)
+        end
+        isempty(by_cohort) && continue
+        everyone = reduce(combine, values(by_cohort); init = nothing)
+        sort(everyone.members) == wanted || continue
+        by_cohort[:all] = everyone
+        y = record_year(t); key = string(round(Int, t))
+        s = get!(series, y, Dict{String, Any}())
+        for (cohort, stats) in by_cohort
+            Y = get!(yearly, (cohort, y), Dict{String, Any}("dates" => Float64[], "members" => String[], "n_members" => Int[]))
+            c = string(cohort)
+            s["$key/$c/n"] = stats.n; s["$key/$c/members"] = stats.members
+            for v in ENSEMBLE_VARS
+                variance = stats.n >= 2 ? stats.M2[v] ./ (stats.n - 1) : fill(NaN32, Nx, Ny)
+                Y["mean_sum/$v"] = get(Y, "mean_sum/$v", zeros(Float32, Nx, Ny)) .+ stats.mean[v]
+                Y["variance_sum/$v"] = get(Y, "variance_sum/$v", zeros(Float32, Nx, Ny)) .+ variance
+                s["$key/$c/mean/$v"] = area_mean(stats.mean[v], weights)
+                s["$key/$c/variance/$v"] = area_mean(variance, weights)
+                s["$key/$c/variance_zonal/$v"] = Float32.(zonal_mean(variance, weights, bins))
+            end
+            push!(Y["dates"], t); push!(Y["n_members"], stats.n)
+            Y["members"] = sort(unique(vcat(Y["members"], stats.members)))
+        end
+        push!(used, t)
+    end
+    for ((cohort, y), Y) in yearly
+        path = yearly_path(cohort, y; root); mkpath(dirname(path)); save_flat(path, Y)
+    end
+    for (y, s) in series
+        path = series_path(y; root); mkpath(dirname(path)); save_flat(path, s)
+    end
+    return used
+end
+
 #####
 ##### Reading the results
 #####
 
 """
-    yearly_statistics(cohort, year, var)
+    yearly_statistics(cohort, year, var; root = ENSEMBLE_DIR)
 
 Time means over the year's finalized dates of the ensemble mean and of the ensemble variance of `var`
 (maps), with the number of dates; `nothing` if the year has none.
 """
-function yearly_statistics(cohort, y, var)
-    path = yearly_path(cohort, y)
+function yearly_statistics(cohort, y, var; root = ENSEMBLE_DIR)
+    path = yearly_path(cohort, y; root)
     isfile(path) || return nothing
     return jldopen(path) do fh
         n = length(fh["dates"])
@@ -398,14 +456,14 @@ function yearly_statistics(cohort, y, var)
 end
 
 """
-    spread_series(cohort, var)
+    spread_series(cohort, var; root = ENSEMBLE_DIR)
 
 Time series of the finalized dates: date, number of members, area means of the ensemble mean and variance,
 and the 1° zonal means of the variance (latitude × time).
 """
-function spread_series(cohort, var)
+function spread_series(cohort, var; root = ENSEMBLE_DIR)
     t = Float64[]; n = Int[]; mean = Float64[]; variance = Float64[]; zonal = Vector{Vector{Float32}}()
-    dir = joinpath(ENSEMBLE_DIR, "series"); isdir(dir) || return nothing
+    dir = joinpath(root, "series"); isdir(dir) || return nothing
     c = string(cohort)
     for f in sort(readdir(dir))
         jldopen(joinpath(dir, f)) do fh

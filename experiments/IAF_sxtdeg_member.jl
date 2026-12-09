@@ -175,6 +175,7 @@ function add_output_window_alignment!(simulation, writer_groups...)
         t = sim.model.clock.time
         for writers in groups, (name, writer) in writers
             hasproperty(writer, :outputs) || continue
+            iaf_rerun && name == :sea_ice && continue     # a rerun keeps the original sea-ice grid (see below)
             averages = [o for o in values(writer.outputs) if o isa Oceananigans.OutputWriters.WindowedTimeAverage]
             isempty(averages) && continue
             schedules = vcat(Any[writer.schedule], Any[a.schedule for a in averages])
@@ -202,6 +203,100 @@ function add_output_window_alignment!(simulation, writer_groups...)
     return nothing
 end
 
+#####
+##### Reruns of a member's first years with its original output grids (IAF_RERUN=true)
+#####
+# The first runs of the earliest members wrote their time averages on grids counted from each member's own seed
+# day, not on the grids shared by every member (5 days, or 365/12 days for sea ice, from 1 Jan 1958), so their
+# early records cannot be combined exactly. A rerun from the seed repeats the original ocean exactly (same code,
+# same type of GPU, same time steps) and writes shared-grid outputs on the way:
+#   * The 5-day outputs go on the shared grid from the start. Their windows end at midnight, which is always the
+#     end of a 45-minute step, so this changes no time step.
+#   * The monthly sea-ice writer keeps the member's own grid. Its windows end at odd hours (every 365/12 days),
+#     where Oceananigans shortens a step to land exactly on the window's end; those short steps are part of the
+#     original run. Its file (sea_ice_monthly_...) is compared with the original's to show the rerun is exact.
+#   * SharedMonthlySeaIce, called after every step, averages the sea ice over the shared monthly grid without
+#     changing any time step (a callback called every step is not scheduled in time) into sea_ice_aligned_....
+# Run in outputs/_rerun/<member>/ (OUTPUT_ROOT), with IAF_STOP_DATE set to where the original moved onto the
+# shared grids. See claude-notes/scripts/rerun_misaligned.sh.
+const iaf_rerun = get(ENV, "IAF_RERUN", "false") == "true"
+const sea_ice_month = 365days / 12          # 2,628,000 s exactly, so window ends are exact in Float64
+
+mutable struct SharedMonthlySeaIce{C, E, A}
+    concentration :: C          # the sea-ice concentration field
+    extents :: E                # (north, south) extent fields (area-integrals), computed when sampled
+    sum :: A                    # time integral of the concentration over the month in progress (on the GPU)
+    extent_sums :: Vector{Float64}
+    seconds :: Float64          # time covered so far in the month in progress
+    last_time :: Float64
+    filepath :: String
+end
+
+# Add `w` seconds of the state at the end of the step to the month in progress. As in Oceananigans' own time
+# averages, each step counts with the values at its end.
+function add_to_month!(s::SharedMonthlySeaIce, w, north, south)
+    s.sum .+= w .* interior(s.concentration)
+    s.extent_sums .+= w .* (north, south)
+    s.seconds += w
+    return nothing
+end
+
+function write_month!(s::SharedMonthlySeaIce, t, iteration)
+    key = string(iteration)
+    jldopen(s.filepath, "a+") do file
+        file["timeseries/t/$key"] = t
+        file["timeseries/ice_concentration/$key"] = Float32.(Array(s.sum) ./ s.seconds)
+        file["timeseries/extent_north/$key"] = fill(Float32(s.extent_sums[1] / s.seconds), 1, 1, 1)
+        file["timeseries/extent_south/$key"] = fill(Float32(s.extent_sums[2] / s.seconds), 1, 1, 1)
+        file["window_seconds/$key"] = s.seconds     # less than a month for the first window after the seed
+    end
+    fill!(s.sum, 0); fill!(s.extent_sums, 0); s.seconds = 0
+    return nothing
+end
+
+function (s::SharedMonthlySeaIce)(simulation)
+    t = simulation.model.clock.time
+    t0 = s.last_time
+    s.last_time = t
+    t > t0 || return nothing
+    foreach(compute!, s.extents)
+    north, south = (Float64(Array(interior(e))[1]) for e in s.extents)
+    month_end = (floor(t0 / sea_ice_month) + 1) * sea_ice_month      # the first window end after t0
+    if t >= month_end                                                 # this step reaches or crosses it
+        add_to_month!(s, month_end - t0, north, south)
+        write_month!(s, month_end, simulation.model.clock.iteration)
+        t > month_end && add_to_month!(s, t - month_end, north, south)
+    else
+        add_to_month!(s, t - t0, north, south)
+    end
+    return nothing
+end
+
+Oceananigans.initialize!(s::SharedMonthlySeaIce, simulation) = (s.last_time = simulation.model.clock.time; nothing)
+
+# The month in progress is part of every checkpoint, so a restart carries on with it
+Oceananigans.prognostic_state(s::SharedMonthlySeaIce) =
+    (; sum = Array(s.sum), extent_sums = copy(s.extent_sums), seconds = s.seconds, last_time = s.last_time)
+
+function Oceananigans.restore_prognostic_state!(s::SharedMonthlySeaIce, from)
+    from === nothing && return s
+    copyto!(s.sum, on_architecture(architecture(s.concentration), from.sum))
+    s.extent_sums .= from.extent_sums; s.seconds = from.seconds; s.last_time = from.last_time
+    @info @sprintf("Shared-grid sea ice: continuing the month in progress (%.2f days averaged)", s.seconds / 86400)
+    return s
+end
+
+function add_shared_monthly_sea_ice!(simulation, run_id)
+    outputs = simulation.output_writers[:sea_ice].outputs     # time averages; their operands are the fields
+    concentration = outputs[:ice_concentration].operand
+    extents = (outputs[:extent_north].operand, outputs[:extent_south].operand)
+    filepath = joinpath(output_path, @sprintf("sea_ice_aligned_sxtdeg_IAF_run%04d.jld2", run_id))
+    s = SharedMonthlySeaIce(concentration, extents, zero(interior(concentration)), zeros(2), 0.0, 0.0, filepath)
+    add_callback!(simulation, s, IterationInterval(1); name = :shared_monthly_sea_ice)
+    @info "Rerun: shared-grid monthly sea ice written to $filepath"
+    return s
+end
+
 function run_member_job()
     seed_lines = readlines(joinpath(output_path, "seed.txt"))
     seed_file = strip(seed_lines[1])
@@ -212,6 +307,7 @@ function run_member_job()
     write_model_date = add_model_date_file!(state.simulation)
     add_output_window_alignment!(state.simulation, state.ocean.output_writers)
     state.simulation.callbacks[:storm_time_step] = Callback(StormTimeStep(), IterationInterval(1))
+    iaf_rerun && add_shared_monthly_sea_ice!(state.simulation, run_id)
 
     candidates = checkpoint_candidates(default_checkpoint_prefix)
     latest = latest_valid_checkpoint(default_checkpoint_prefix)
@@ -228,7 +324,7 @@ function run_member_job()
 
     t = state.simulation.model.clock.time
     @info "$member run $run_id ended at $(model_date(t))"
-    if t >= iaf_stop_time - member_Δt
+    if t >= iaf_stop_time - member_Δt && !iaf_rerun
         write(joinpath(output_path, "DONE"), "reached $(model_date(t))\n")
         @info "$member has reached its end date $(iaf_end_date)"
     end
