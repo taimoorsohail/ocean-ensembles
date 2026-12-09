@@ -24,8 +24,11 @@ for m in $members; do
     rsync -a -e "$G" gadi:$SC/postprocessed/$m/ $PP/$m/ 2>&1 | quiet
 done
 mkdir -p $PP/_ensemble/ledger/gadi $PP/_ensemble/incoming/gadi
-rsync -a -e "$G" gadi:$SC/postprocessed/_ensemble/ledger/gadi/ $PP/_ensemble/ledger/gadi/ 2>&1 | quiet
-rsync -a --remove-source-files --exclude='*.tmp' -e "$G" gadi:$SC/postprocessed/_ensemble/pending/gadi/ $PP/_ensemble/incoming/gadi/ 2>&1 | quiet
+$G gadi "test -d $SC/postprocessed/_ensemble/ledger/gadi" 2>/dev/null && rsync -a -e "$G" gadi:$SC/postprocessed/_ensemble/ledger/gadi/ $PP/_ensemble/ledger/gadi/ 2>&1 | quiet
+# (Gadi makes these folders the first time it post-processes a member file)
+if $G gadi "test -d $SC/postprocessed/_ensemble/pending/gadi" 2>/dev/null; then
+    rsync -a --remove-source-files --exclude='*.tmp' -e "$G" gadi:$SC/postprocessed/_ensemble/pending/gadi/ $PP/_ensemble/incoming/gadi/ 2>&1 | quiet
+fi
 for m in $($G gadi "cd $SC/outputs && ls -d IAF_m[0-9][0-9] 2>/dev/null" 2>/dev/null | quiet); do
     mkdir -p $OUT/$m
     rsync -a --include='latitude_transports*.jld2' --include='DONE' --exclude='*' -e "$G" gadi:$SC/outputs/$m/ $OUT/$m/ 2>&1 | quiet
