@@ -8,7 +8,7 @@
 # What is computed, every time step, on the GPU, and averaged over the common 5-day windows (counted from model
 # time zero, as every other 5-day output):
 #   * Transport sections (Drake Passage, the Indonesian Throughflow straits, Florida Current, Kuroshio, East
-#     Australian Current, OSNAP West and East): for every face of the staircase and every level, the volume flux
+#     Australian Current, SAMBA 34.5° S, OSNAP West and East): for every face of the staircase and every level, the volume flux
 #     (m³/s, positive to the left of the line's direction) and the temperature and salinity of the water at the
 #     face. Totals, poleward-only transports, heat transports and overturning in density are computed from these.
 #   * Hydrographic lines (SR3, P16, A16, I08/I09, the equator, 140° W): the temperature, salinity and both velocity
@@ -49,6 +49,7 @@ const transport_sections = [
     ("florida_27N",      [(-80.6, 27.0), (-78.5, 27.0)]),            # positive = northward
     ("kuroshio_pcm1",    [(121.3, 24.4), (124.0, 24.4)]),            # Taiwan to the Ryukyus; positive = northward
     ("eac_27S",          [(152.8, -27.5), (156.5, -27.5)]),          # positive = northward (the EAC is negative)
+    ("samba_34.5S",      [(-55.0, -34.5), (20.0, -34.5)]),           # Uruguay to South Africa; positive = northward
     ("osnap_west",       [(-56.8, 52.0), (-52.0, 56.0), (-48.0, 59.0), (-44.5, 60.3)]),                # Labrador to Greenland
     ("osnap_east",       [(-43.0, 60.1), (-40.0, 59.5), (-31.0, 58.0), (-21.0, 58.0), (-12.0, 57.5), (-6.0, 56.5)]),  # Greenland to Scotland
 ]

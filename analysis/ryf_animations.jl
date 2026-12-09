@@ -3,8 +3,7 @@
 #
 # Usage (from experiments/submission_scripts):
 #   julia --project ../../analysis/ryf_animations.jl [speed eke sst sss mld pv seaice]   (default: all)
-# 5-day fields are binned area-weighted onto a 0.25° grid (north of 65° N, where the tripolar cells are larger,
-# empty bins are filled from 1° bins). EKE is ½|u − ū|² with ū the ten-year mean. PV is the surface ζ/f.
+# 5-day fields are remapped conservatively onto a 1/6° longitude–latitude grid (latlon_regridding.jl). EKE is ½|u − ū|² with ū the ten-year mean. PV is shown as the surface relative vorticity ζ. Coastlines from the land mask.
 # Sea ice (monthly) is shown on Arctic and Antarctic polar grids. Videos: figures/RYF_control/animations/.
 
 using JLD2, CairoMakie, Printf, Statistics
@@ -25,20 +24,9 @@ files = filter(f -> jldopen(fh -> length(keys(fh["t"])) ≥ 70, f), files)[max(1
 records = [(f, k) for f in files for k in sort(collect(jldopen(fh -> keys(fh["t"]), f)); by=s -> parse(Int, s))]
 @info "$(length(records)) five-day records from $(basename(first(files))) to $(basename(last(files)))"
 
-# Area-weighted binning onto 0.25° with precomputed target bins
-const RES = 0.25
-const GLON = collect(-180 + RES/2:RES:180); const GLAT = collect(-80 + RES/2:RES:90)
-function binner(res, lat0)
-    nx = round(Int, 360 / res); ny = round(Int, (90 - lat0) / res)
-    idx = zeros(Int, length(AREA))
-    for I in eachindex(AREA)
-        WET[I] || continue
-        i = clamp(floor(Int, (wrap180(LON[I]) + 180) / res) + 1, 1, nx); j = floor(Int, (LAT[I] - lat0) / res) + 1
-        1 ≤ j ≤ ny && (idx[I] = i + (j - 1) * nx)
-    end
-    return idx, nx, ny
-end
-const FINE = binner(RES, -80.0); const COARSE = binner(1.0, -80.0)
+# 5-day fields are remapped conservatively onto 1/6° (latlon_regridding.jl); the polar sea-ice grids below are binned
+include(joinpath(@__DIR__, "latlon_regridding.jl"))
+const GLON = collect(range(-180 + 1 / 12; step = 1 / 6, length = 2160)); const GLAT = collect(range(-90 + 1 / 12; step = 1 / 6, length = 1080))
 function to_grid(A, (idx, nx, ny))
     num = zeros(nx * ny); den = zeros(nx * ny)
     @inbounds for I in eachindex(idx)
@@ -48,17 +36,8 @@ function to_grid(A, (idx, nx, ny))
     end
     return reshape([d > 0 ? n / d : NaN for (n, d) in zip(num, den)], nx, ny)
 end
-function regrid(A)
-    M = to_grid(A, FINE); Mc = to_grid(A, COARSE)
-    jfold = findfirst(≥(65), GLAT)
-    for j in jfold:length(GLAT), i in eachindex(GLON)
-        isnan(M[i, j]) && (M[i, j] = Mc[cld(i, 4), cld(j, 4)])
-    end
-    return M
-end
+regrid(A) = to_latlon(A, 1 / 6)
 
-centre_u(u) = 0.5 .* (u .+ circshift(u, (-1, 0)))
-centre_v(v) = 0.5 .* (v .+ [v[:, 2:end] v[:, end]])
 read_record(f, k, key) = jldopen(fh -> Float64.(fh["$key/$k"]), f)
 record_time(f, k) = jldopen(fh -> fh["t/$k"], f)
 const FCOR = 2 * 7.292115e-5 .* sind.(LAT)
@@ -72,11 +51,16 @@ function mean_velocity()
     return U ./ length(records), V ./ length(records)
 end
 
+# Coastline: where the wet fraction of a 0.25° bin crosses one half
+const COAST = replace(wet_fraction(1 / 6), NaN => 0.0)
+
 function animate(name, title, label, colormap, colorrange, frame_field; log = false)
     obs = Observable(fill(NaN, length(GLON), length(GLAT))); ttl = Observable("")
     fig = Figure(size=(1600, 820), fontsize=16)
     ax = Axis(fig[1, 1]; title=ttl, aspect=DataAspect()); hidedecorations!(ax)
     hm = heatmap!(ax, GLON, GLAT, obs; colormap, colorrange, nan_color=:gray80)
+    contour!(ax, GLON, GLAT, COAST; levels=[0.5], color=:black, linewidth=0.5)
+    ylims!(ax, -80, 90)
     Colorbar(fig[1, 2], hm; label=log ? "log₁₀ " * label : label)
     path = joinpath(OUT, "ryf_$(name)_10yr.mp4")
     record(fig, path, eachindex(records); framerate=24) do n
@@ -100,8 +84,8 @@ for field in FIELDS
     field == "sst" && animate("sst", "SST", "°C", :thermal, (-2, 31), (f, k) -> read_record(f, k, "T"))
     field == "sss" && animate("sss", "SSS", "g kg⁻¹", :haline, (32, 37.5), (f, k) -> read_record(f, k, "S"))
     field == "mld" && animate("mld", "Mixed-layer depth", "m", :deep, (0.8, 3), (f, k) -> read_record(f, k, "mld"); log=true)
-    field == "pv" && animate("pv", "Surface ζ/f (PV anomaly)", "ζ/f", :balance, (-0.5, 0.5),
-                             (f, k) -> (Z = read_record(f, k, "zeta") ./ FCOR; Z[abs.(LAT) .< 5] .= NaN; Z))
+    field == "pv" && animate("pv", "Surface relative vorticity ζ", "ζ (10⁻⁵ s⁻¹)", :balance, (-3, 3),
+                             (f, k) -> 1e5 .* centre_corner(read_record(f, k, "zeta")))
 end
 
 # Sea ice: monthly concentration on Arctic and Antarctic polar (azimuthal equidistant) grids
@@ -130,19 +114,26 @@ if "seaice" in FIELDS
     end
     PN = polar_index(:N); PS = polar_index(:S)
     axis_km = range(-4000, 4000; length=PN[2])
+    R = 3900.0                                                   # radius of the round frame (km)
+    inside = [hypot(x, y) <= R for x in axis_km, y in axis_km]
+    function framed(M)                                           # land inside the circle → -1 (grey); outside → NaN (white)
+        F = copy(M); F[isnan.(F) .& inside] .= -1; F[.!inside] .= NaN; return F
+    end
     north = Observable(fill(NaN, PN[2], PN[3])); south = Observable(fill(NaN, PS[2], PS[3])); ttl = Observable("")
     fig = Figure(size=(1500, 800), fontsize=16)
     Label(fig[0, 1:2], ttl; fontsize=18)
+    circle = [Point2f(R * cos(θ), R * sin(θ)) for θ in range(0, 2π; length=361)]
     for (c, o, name) in ((1, north, "Arctic"), (2, south, "Antarctic"))
-        ax = Axis(fig[1, c]; title=name, aspect=DataAspect()); hidedecorations!(ax)
-        hm = heatmap!(ax, axis_km, axis_km, o; colormap=:ice, colorrange=(0, 1), nan_color=:gray70)
+        ax = Axis(fig[1, c]; title=name, aspect=DataAspect()); hidedecorations!(ax); hidespines!(ax)
+        hm = heatmap!(ax, axis_km, axis_km, o; colormap=:ice, colorrange=(0, 1), lowclip=:gray70, nan_color=:white)
+        lines!(ax, circle; color=:black, linewidth=1.5)
         c == 2 && Colorbar(fig[1, 3], hm; label="sea-ice concentration")
     end
     path = joinpath(OUT, "ryf_seaice_10yr.mp4")
     record(fig, path, eachindex(months); framerate=6) do n
         t, f, k = months[n]
         A = jldopen(fh -> Float64.(fh["timeseries/ice_concentration/$k"][:, 1:size(AREA, 2), 1]), f)
-        north[] = to_grid(A, PN); south[] = to_grid(A, PS)
+        north[] = framed(to_grid(A, PN)); south[] = framed(to_grid(A, PS))
         ttl[] = @sprintf("Sea-ice concentration, monthly mean ending model year %.2f", t / YR)
     end
     println("saved ", path)

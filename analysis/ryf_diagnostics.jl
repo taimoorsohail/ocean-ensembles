@@ -91,7 +91,7 @@ function layer_series(layers)
     for f in sort(readdir(joinpath(PP, "annual")))
         y = parse(Int, match(r"year_(\d+)", f).captures[1])
         ok = jldopen(joinpath(PP, "annual", f)) do fh
-            haskey(fh, "T_integral_1000m_bottom") && length(fh["T_integral_1000m_bottom_times"]) ≥ 70 || return false
+            haskey(fh, "T_integral_1000m_bottom") && length(fh["T_integral_1000m_bottom_times"]) ≥ 60 || return false
             for (n, (top, bottom)) in enumerate(layers)
                 T = layer_integral(fh, "T", top, bottom); S = layer_integral(fh, "S", top, bottom)
                 good = NE_WET .& isfinite.(T) .& isfinite.(S)
@@ -119,10 +119,10 @@ function fig_layers()
         lines!(axs[2, 1], x, (heat[n] .- heat[n][1]) ./ vols[n]; color=c, linewidth=2, label=label)
         lines!(axs[2, 2], x, (salt[n] .- salt[n][1]) ./ vols[n]; color=c, linewidth=2, label=label)
     end
-    for ax in axs; vlines!(ax, NE_CHANGE_DAY / 365; color=:gray, linestyle=:dash); hlines!(ax, 0; color=:gray70); end
+    for ax in axs; hlines!(ax, 0; color=:gray70); end
     axislegend(axs[1, 1]; position=:lt, framevisible=false)
     Label(fig[0, :], "RYF control: change of each layer since year $(first(years)) (annual means)", fontsize=17)
-    footer!(fig, "Layers from the surface-to-depth integrals of Θ and S in each column (annual-mean maps). Dashed line: the present model setup began on day $(round(Int, NE_CHANGE_DAY)). Salt content = ρ₀ ∫S dV.")
+    footer!(fig, "Layers from the surface-to-depth integrals of Θ and S in each column (annual-mean maps). Salt content = ρ₀ ∫S dV.")
     save_out("02_layer_heat_salt_change.png", fig)
 end
 
@@ -130,20 +130,36 @@ end
 ##### 3. Global heat and salt content, mean Θ and S
 #####
 
-function fig_global()
-    t, T = ne_series("integrals_5day", "T_integral"); _, S = ne_series("integrals_5day", "S_integral"); _, V = ne_series("integrals_5day", "volume")
-    x = model_year.(t)
-    fig = Figure(size=(1500, 1000), fontsize=15)
-    panels = ((1, 1, ρc .* (T .- T[1]) ./ 1e21, "heat content change (ZJ)"), (1, 2, ρ₀ .* (S .- S[1]) ./ 1e15, "salt content change (Gt)"),
-              (2, 1, T ./ V .- T[1] / V[1], "mean Θ change (°C)"), (2, 2, S ./ V .- S[1] / V[1], "mean S change (g kg⁻¹)"))
-    for (r, c, y, label) in panels
-        ax = Axis(fig[r, c]; xlabel="model year", ylabel=label)
-        lines!(ax, x, y; color=C_NE, linewidth=1.5)
-        vlines!(ax, NE_CHANGE_DAY / 365; color=:gray, linestyle=:dash); hlines!(ax, 0; color=:gray70)
+"a 5-day series from the post-processed files of all the stems given (the run's output was renamed once), in time order"
+function series_from(prefixes, key)
+    t = Float64[]; v = Float64[]
+    for p in prefixes
+        tp, vp = ne_series(p, key); append!(t, tp); append!(v, vp)
     end
-    Label(fig[0, :], "RYF control: global heat and salt content, and the mean Θ and S of the whole ocean (5-day means)", fontsize=17)
-    footer!(fig, "From the 5-day global integrals ∫Θ dV, ∫S dV and the volume. Dashed line: the present model setup began on day $(round(Int, NE_CHANGE_DAY)).")
-    save_out("03_global_heat_salt_change.png", fig)
+    o = sortperm(t); t, v = t[o], v[o]
+    keep = [true; diff(t) .> 0]
+    return t[keep], v[keep]
+end
+
+function fig_global()
+    t, T = series_from(("global_integrals", "integrals_5day"), "T_integral")
+    _, S = series_from(("global_integrals", "integrals_5day"), "S_integral")
+    _, V = series_from(("global_integrals", "integrals_5day"), "volume")
+    ts, sst = series_from(("fields_5day",), "T_0000m_areamean"); _, sss = series_from(("fields_5day",), "S_0000m_areamean")
+    fig = Figure(size=(1500, 1300), fontsize=15)
+    annual(tt, y) = (a = floor.(Int, tt ./ YR); ys = sort(unique(a)); (ys .+ 0.5, [mean(y[a .== k]) for k in ys]))
+    panels = ((1, 1, t, ρc .* (T .- T[1]) ./ 1e21, "heat content change (ZJ)"), (1, 2, t, ρ₀ .* (S .- S[1]) ./ 1e15, "salt content change (Gt)"),
+              (2, 1, t, T ./ V .- T[1] / V[1], "mean Θ change (°C)"), (2, 2, t, S ./ V .- S[1] / V[1], "mean S change (g kg⁻¹)"),
+              (3, 1, ts, sst, "global-mean SST (°C)"), (3, 2, ts, sss, "global-mean SSS (g kg⁻¹)"))
+    for (r, c, tt, y, label) in panels
+        ax = Axis(fig[r, c]; xlabel="model year", ylabel=label)
+        lines!(ax, model_year.(tt), y; color=(C_NE, r == 3 ? 0.35 : 1.0), linewidth=r == 3 ? 0.8 : 1.5)
+        r == 3 && lines!(ax, annual(tt, y)...; color=C_NE, linewidth=2.5)
+        r < 3 && hlines!(ax, 0; color=:gray70)
+    end
+    Label(fig[0, :], @sprintf("RYF control: global heat and salt content, mean Θ and S (changes since day %d), and global-mean SST and SSS", round(Int, t[1] / 86400)), fontsize=17)
+    footer!(fig, "5-day global integrals ∫Θ dV, ∫S dV and the volume, and 5-day area means of the top level (thin; thick = annual means). The post-processed record starts on day $(round(Int, t[1] / 86400)) (earlier runs are not in it).")
+    save_out("03_global_heat_salt_sst_sss.png", fig)
 end
 
 #####
@@ -337,22 +353,26 @@ end
 
 function fig_seaice_maps()
     ne, years = ne_ice_monthly()
-    fig = Figure(size=(1700, 1500), fontsize=14)
+    fig = Figure(size=(2000, 1100), fontsize=14)
+    local hm, hmd
     for (row, hemisphere, months) in ((1, :N, (3, 9)), (2, :S, (9, 2)))
         x, y, obs = cdr_monthly(hemisphere)
         for (c, m) in enumerate(months)
             model = to_polar(ne[m], x, y, hemisphere)
-            for (k, (M, who)) in enumerate(((model, "model (years $(first(years))–$(last(years)))"), (obs[m], "NOAA/NSIDC CDR 1981–2010")))
-                ax = Axis(fig[row, 2(c - 1) + k]; title="$(hemisphere == :N ? "Arctic" : "Antarctic") $(monthname(m)): $who", aspect=DataAspect())
-                hidedecorations!(ax)
-                hm = heatmap!(ax, x ./ 1e3, y ./ 1e3, M; colormap=:ice, colorrange=(0, 1), nan_color=:gray70)
-                contour!(ax, x ./ 1e3, y ./ 1e3, replace(M, NaN => 0); levels=[0.15], color=:red, linewidth=1.5)
-                row == 2 && c == 2 && k == 2 && Colorbar(fig[1:2, 5], hm; label="sea-ice concentration")
-            end
+            name = hemisphere == :N ? "Arctic" : "Antarctic"
+            ax = Axis(fig[row, 2c - 1]; title="$name $(monthname(m)): model (years $(first(years))–$(last(years)))", aspect=DataAspect()); hidedecorations!(ax)
+            hm = heatmap!(ax, x ./ 1e3, y ./ 1e3, model; colormap=:ice, colorrange=(0, 1), nan_color=:gray70)
+            contour!(ax, x ./ 1e3, y ./ 1e3, replace(model, NaN => 0); levels=[0.15], color=:red, linewidth=1.5)
+            d = model .- obs[m]
+            axd = Axis(fig[row, 2c]; title="$name $(monthname(m)): model − NOAA/NSIDC CDR 1981–2010", aspect=DataAspect()); hidedecorations!(axd)
+            hmd = heatmap!(axd, x ./ 1e3, y ./ 1e3, d; colormap=:balance, colorrange=(-0.6, 0.6), nan_color=:gray70)
+            contour!(axd, x ./ 1e3, y ./ 1e3, replace(obs[m], NaN => 0); levels=[0.15], color=:black, linewidth=1.2)
+            contour!(axd, x ./ 1e3, y ./ 1e3, replace(model, NaN => 0); levels=[0.15], color=:red, linewidth=1.2)
         end
     end
+    Colorbar(fig[1:2, 5], hm; label="model concentration"); Colorbar(fig[1:2, 6], hmd; label="model − CDR")
     Label(fig[0, :], "Sea-ice concentration at the annual maximum and minimum (Arctic March and September; Antarctic September and February)", fontsize=17)
-    footer!(fig, "Red: 15 % contour (extent edge). Both on the CDR's 25 km polar stereographic grid; grey = land, coast and the satellite pole hole. Model: monthly means of the last years of the control (RYF 1990–91 weather).")
+    footer!(fig, "15 % contours (ice edge): red = model, black = observed (CDR, passive microwave, 1981–2010). On the CDR's 25 km polar stereographic grid; grey = land, coast and the pole hole. Model: monthly means of its last years (RYF 1990–91 weather).")
     save_out("05_seaice_concentration_max_min.png", fig)
 end
 
@@ -362,9 +382,6 @@ end
 
 surface_files() = isdir(SURFACE5) ? sort(filter(f -> occursin(r"year_\d+\.jld2$", f), readdir(SURFACE5; join=true))) : String[]
 
-"u, v at cell centres (m/s) from face values (mean of the two faces; the last column wraps)"
-centre_u(u) = 0.5 .* (u .+ circshift(u, (-1, 0)))
-centre_v(v) = 0.5 .* (v .+ [v[:, 2:end] v[:, end]])
 
 "time means over every surface record: ū, v̄, mean(u²+v²), mean η, mean η², mean speed; and the record count"
 function surface_moments()
@@ -393,23 +410,23 @@ end
 function fig_ke()
     m = surface_moments()
     mke = 0.5 .* (m["U"] .^ 2 .+ m["V"] .^ 2); tke = 0.5 .* m["K2"]; eke = tke .- mke
-    # the snapshot: the latest record's EKE relative to the time mean
     f = last(surface_files())
     snap = jldopen(f) do fh
         k = last(sort(collect(keys(fh["t"])); by=s -> parse(Int, s)))
         u = centre_u(Float64.(fh["u/$k"])); v = centre_v(Float64.(fh["v/$k"]))
         (0.5 .* ((u .- m["U"]) .^ 2 .+ (v .- m["V"]) .^ 2), fh["t/$k"])
     end
-    fig = Figure(size=(1900, 620), fontsize=14)
-    cm = 1e4    # m² s⁻² → cm² s⁻²
-    for (c, (A, title)) in enumerate(((snap[1], @sprintf("EKE snapshot, 5-day mean ending year %.2f", snap[2] / YR)),
-                                      (mke, "MKE (time mean)"), (tke, "TKE (time mean)")))
-        M = bin(G25, NE_LON, NE_LAT, NE_AREA .* NE_WET, log10.(max.(cm .* A, 1e-3)))
-        _, hm = mapplot!(fig, (1, c), G25, M, title; colorrange=(0, 3.5), colormap=:inferno)
-        c == 3 && Colorbar(fig[1, 4], hm; label="log₁₀ cm² s⁻²")
-    end
-    footer!(fig, @sprintf("Surface (top level) flow, %d five-day records, model years %.1f–%.1f. MKE = ½|ū|², TKE = ½ mean|u|², EKE = TKE − MKE (time-mean EKE: area mean %.0f cm² s⁻²).",
-                          m["n"], m["years"]..., cm * weighted_mean(eke, NE_AREA .* NE_WET)))
+    period = @sprintf("model years %.1f–%.1f (%d five-day means)", m["years"]..., m["n"])
+    fig = Figure(size=(1900, 1750), fontsize=15)
+    cm = 1e4
+    logmap(A) = log10.(max.(ne_on(G6, cm .* A), 1e-3))
+    _, hm = mapplot!(fig, (1, 1:2), G6, logmap(snap[1]),
+                     @sprintf("EKE snapshot: ½|u − ū|² for the 5-day mean ending model year %.2f; ū = mean over %s", snap[2] / YR, period); colorrange=(0, 3.5), colormap=:inferno)
+    mapplot!(fig, (2, 1), G6, logmap(mke), "MKE = ½|ū|², ū averaged over $period"; colorrange=(0, 3.5), colormap=:inferno)
+    mapplot!(fig, (2, 2), G6, logmap(tke), "TKE = ½ mean|u|² over $period"; colorrange=(0, 3.5), colormap=:inferno)
+    Colorbar(fig[1:2, 3], hm; label="log₁₀ cm² s⁻²")
+    rowsize!(fig.layout, 1, Relative(0.6))
+    footer!(fig, @sprintf("Top-level velocity, 5-day means (variability shorter than 5 days is not included). Time-mean EKE = TKE − MKE: area mean %.0f cm² s⁻².", cm * weighted_mean(eke, NE_AREA .* NE_WET)))
     save_out("06_eke_mke_tke.png", fig)
 end
 
@@ -427,7 +444,7 @@ function fig_ssh_variability()
     end
     months = [s ./ n for (s, n) in values(sums) if n ≥ 4]
     μ = mean(months); σ = sqrt.(mean([(M .- μ) .^ 2 for M in months]))
-    ne = bin(G25, NE_LON, NE_LAT, NE_AREA .* NE_WET, σ)
+    ne = ne_on(G25, σ)
     aviso_σ = NCDataset(joinpath(AVISO_DIR, "sla_AVISOMonthly_1993-2012.nc")) do ds
         k = findvar(ds, ["sla"]); A = nan.(ds[k][:, :, :])
         lon = Float64.(ds[findvar(ds, ["lon"])][:]); lat = Float64.(ds[findvar(ds, ["lat"])][:])
@@ -435,26 +452,31 @@ function fig_ssh_variability()
         S = [(a = A[i, j, :]; all(isfinite, a) ? std(a .- X * (X \ a)) : NaN) for i in axes(A, 1), j in axes(A, 2)]
         bin(G25, repeat(lon, 1, length(lat)), repeat(lat', length(lon), 1), ones(length(lon), length(lat)), S)
     end
-    fig = Figure(size=(1900, 1300), fontsize=14)
-    _, hm = mapplot!(fig, (1, 1:2), G25, log10.(ne), "model: σ of monthly SSH ($(length(months)) months)"; colorrange=(-2, -0.5), colormap=:viridis)
-    mapplot!(fig, (1, 3:5), G25, log10.(aviso_σ), "AVISO: σ of monthly SLA, 1993–2012, trend removed"; colorrange=(-2, -0.5), colormap=:viridis)
-    Colorbar(fig[1:3, 6], hm; label="log₁₀ m")
+    fig = Figure(size=(2100, 1150), fontsize=14)
+    top = fig[1, 1] = GridLayout(); bottom = fig[2, 1] = GridLayout()
+    cm = 100                                                     # m → cm
+    d = cm .* (ne .- aviso_σ)
+    _, hm = mapplot!(top, (1, 1), G25, log10.(ne), "model: σ of monthly SSH ($(length(months)) months)"; colorrange=(-2, -0.5), colormap=:viridis)
+    mapplot!(top, (1, 2), G25, log10.(aviso_σ), "AVISO: σ of monthly SLA, 1993–2012, trend removed"; colorrange=(-2, -0.5), colormap=:viridis)
+    Colorbar(top[1, 3], hm; label="log₁₀ m")
+    _, hmd = mapplot!(top, (1, 4), G25, d, @sprintf("model − AVISO (area mean %+.1f cm)", areamean(G25, d)); colorrange=(-8, 8), colormap=:balance)
+    Colorbar(top[1, 5], hmd; label="cm")
     regions = (("Agulhas", (5, 45), (-50, -25)), ("East Australian Current", (145, 175), (-45, -20)), ("Kuroshio", (125, 170), (20, 45)),
                ("Gulf Stream", (-85, -35), (25, 50)), ("Brazil–Malvinas", (-70, -30), (-55, -25)))
+    local hmr
     for (n, (name, lons, lats)) in enumerate(regions)
-        for (row, M, who) in ((2, ne, "model"), (3, aviso_σ, "AVISO"))
-            ax = Axis(fig[row, n]; title="$name: $who", aspect=DataAspect()); hidedecorations!(ax)
-            heatmap!(ax, G25.lon, G25.lat, log10.(M); colorrange=(-2, -0.5), colormap=:viridis, nan_color=:gray80)
-            xlims!(ax, lons...); ylims!(ax, lats...)
-        end
+        ax = Axis(bottom[1, n]; title="$name: model − AVISO", aspect=DataAspect()); hidedecorations!(ax)
+        hmr = heatmap!(ax, G25.lon, G25.lat, d; colorrange=(-15, 15), colormap=:balance, nan_color=:gray80)
+        xlims!(ax, lons...); ylims!(ax, lats...)
     end
-    footer!(fig, "Both from monthly means (model: of 5-day records over its last years of RYF; AVISO: monthly SLA 1993–2012 with its linear trend removed). The model's repeat-year weather has no interannual forcing, so its variability is intrinsic plus seasonal. Barotropic streamfunction contours need a new output.")
+    Colorbar(bottom[1, length(regions) + 1], hmr; label="σ difference (cm)")
+    rowsize!(fig.layout, 1, Relative(0.45))
     save_out("ssh_variability_vs_AVISO.png", fig)
 end
 
 function fig_speed_drifters()
     m = surface_moments()
-    ne = bin(G25, NE_LON, NE_LAT, NE_AREA .* NE_WET, sqrt.(m["U"] .^ 2 .+ m["V"] .^ 2))
+    ne = ne_on(G25, sqrt.(m["U"] .^ 2 .+ m["V"] .^ 2))
     obs = NCDataset(joinpath(OBS, "drifters", "drifter_annualmeans.nc")) do ds
         U = nan.(ds["U"][:, :]); V = nan.(ds["V"][:, :]); lat = Float64.(ds["latitude"][:]); lon = Float64.(ds["longitude"][:])
         sp = sqrt.(U .^ 2 .+ V .^ 2)                            # lat × lon
@@ -478,17 +500,19 @@ function fig_pv()
         k = last(sort(collect(keys(fh["t"])); by=s -> parse(Int, s)))
         Float64.(fh["zeta/$k"]), fh["t/$k"]
     end
-    fcor = 2 * 7.292115e-5 .* sind.(NE_LAT)
-    Ro = ζ ./ fcor; Ro[.!NE_WET .| (abs.(NE_LAT) .< 5) .| (ζ .== 0)] .= NaN
-    fig = Figure(size=(1900, 1000), fontsize=14)
-    _, hm = mapplot!(fig, (1, 1:3), G25, bin(G25, NE_LON, NE_LAT, NE_AREA, Ro), @sprintf("surface ζ/f, 5-day mean ending model year %.2f", t / YR); colorrange=(-0.5, 0.5), colormap=:balance)
-    Colorbar(fig[1:2, 4], hm; label="ζ / f")
+    M = ne_on(G6, 1e5 .* centre_corner(ζ))                                # 10⁻⁵ s⁻¹, corners averaged to cell centres
+    coast = replace(wet_fraction(1 / 6), NaN => 0)                         # 0.5 = coastline
+    fig = Figure(size=(1900, 1100), fontsize=14)
+    ax, hm = mapplot!(fig, (1, 1:3), G6, M, @sprintf("surface relative vorticity ζ, 5-day mean ending model year %.2f", t / YR); colorrange=(-3, 3), colormap=:balance)
+    contour!(ax, G6.lon, G6.lat, coast; levels=[0.5], color=:black, linewidth=0.5)
+    Colorbar(fig[1:2, 4], hm; label="ζ (10⁻⁵ s⁻¹)")
     for (c, (name, lons, lats)) in enumerate((("Gulf Stream", (-80, -40), (30, 50)), ("Agulhas", (10, 40), (-45, -30)), ("Kuroshio", (135, 170), (28, 45))))
-        ax = Axis(fig[2, c]; title=name, aspect=DataAspect()); hidedecorations!(ax)
-        heatmap!(ax, G25.lon, G25.lat, bin(G25, NE_LON, NE_LAT, NE_AREA, Ro); colorrange=(-0.5, 0.5), colormap=:balance, nan_color=:gray80)
-        xlims!(ax, lons...); ylims!(ax, lats...)
+        a = Axis(fig[2, c]; title=name, aspect=DataAspect()); hidedecorations!(a)
+        heatmap!(a, G6.lon, G6.lat, M; colorrange=(-3, 3), colormap=:balance, nan_color=:gray80)
+        contour!(a, G6.lon, G6.lat, coast; levels=[0.5], color=:black, linewidth=0.8)
+        xlims!(a, lons...); ylims!(a, lats...)
     end
-    footer!(fig, "Relative vorticity of the top-level flow divided by the Coriolis parameter (the surface PV anomaly (f + ζ)/f − 1); not shown within 5° of the equator. Binned to 0.25°.")
+    footer!(fig, "ζ = ∂v/∂x − ∂u/∂y of the top-level flow (5-day mean), averaged from the cell corners to the centres and remapped conservatively to 1/6°. Black: coastline of the model's land mask.")
     save_out("pv_surface_snapshot.png", fig)
 end
 
@@ -563,18 +587,19 @@ max_sigma_overturning(fh, r, lat, latitude, basin) = (n = argmin(abs.(lat .- lat
 function fig_amoc()
     fig = Figure(size=(1500, 950), fontsize=15)
     obs = (("RAPID 26.5° N", 26.5, 16.9, 4.6, "RAPID 2004–2020 mean ± σ of 10-day values (Moat et al. 2023)"),
-           ("SAMBA 34.5° S (model 33.5° S, the basin mask's southern edge)", -33.5, 14.7, 8.3, "SAMBA 2009–2017 mean ± σ of daily values (Kersalé et al. 2020)"))
+           ("SAMBA 34.5° S (shown at 33.5° S: the Atlantic basin mask starts at 34° S)", -33.5, 14.7, 8.3, "SAMBA 2009–2017 mean ± σ of daily values (Kersalé et al. 2020)"))
     for (r, (name, latitude, μ, σ, ref)) in enumerate(obs)
         ax = Axis(fig[r, 1]; title="Atlantic overturning: $name", xlabel="model year", ylabel="Sv")
         t, ψ = overturning_records((fh, rr, lat) -> max_depth_overturning(fh, rr, lat, latitude, 2))
         _, ψσ = overturning_records((fh, rr, lat) -> max_sigma_overturning(fh, rr, lat, latitude, 2))
-        band!(ax, [t[1], t[end]] ./ YR, [μ - σ, μ - σ], [μ + σ, μ + σ]; color=(:gray, 0.25))
+        hspan!(ax, μ - σ, μ + σ; color=(:gray, 0.25))
         hlines!(ax, μ; color=C_OBS, linestyle=:dash, label=ref)
-        lines!(ax, t ./ YR, ψ; color=C_NE, linewidth=2, label=@sprintf("model, depth (mean %.1f Sv)", mean(ψ)))
-        lines!(ax, t ./ YR, ψσ; color=:steelblue, linewidth=1.5, label=@sprintf("model, σ₂ (mean %.1f Sv)", mean(ψσ)))
+        lines!(ax, t ./ YR, ψ; color=C_NE, linewidth=2, label=@sprintf("model, depth space: max over depth (mean %.1f Sv)", mean(ψ)))
+        lines!(ax, t ./ YR, ψσ; color=:steelblue, linewidth=1.5, label=@sprintf("model, σ₂ space: max over σ₂ (mean %.1f Sv)", mean(ψσ)))
         axislegend(ax; position=:lb, framevisible=false, labelsize=11)
     end
-    footer!(fig, "5-day means. Depth: maximum over depth of the northward transport above it. σ₂: maximum over σ₂ of the northward transport of lighter water. OSNAP needs a section along the OSNAP line (new output). Observed values are for real weather; the RYF control repeats 1990–91.")
+    footer!(fig, "5-day means across true latitude sections (staircases of faces on the tripolar grid, latitude_transports.jl), Atlantic + Arctic basin. Depth space: northward transport above each depth, maximum over depth. " *
+                 "σ₂ space: northward transport of water lighter than each σ₂, maximum over σ₂. An exact 34.5° S section (and OSNAP) comes from ocean_sections.jl once it is switched on.")
     save_out("08_amoc_rapid_samba.png", fig)
 end
 
@@ -619,7 +644,7 @@ function fig_aabw()
     ax = Axis(fig[1, 1]; title="Abyssal overturning: −min ψ(σ₂) south of 50° S, σ₂ ≥ 36.0 (1036 kg m⁻³), Kiss et al. (2020)",
               xlabel="model year (NumericalEarth); ACCESS-OM2-01 years 2170–2179 drawn over the same span", ylabel="Sv")
     lines!(ax, t ./ YR, a; color=(C_NE, 0.25), linewidth=1, label="NumericalEarth, each 5-day ψ (inflated by eddy noise)")
-    for (y, (T, sec)) in sort(collect(years))
+    for (y, (T, sec)) in sort(collect(years); by = first)
         v = aabw_of(T ./ sec, edges)
         lines!(ax, [y, y + 1], [v, v]; color=C_NE, linewidth=4)
         text!(ax, y + 0.5, v; text=@sprintf("%.1f (%.0f%% of the year)", v, 100 * sec / YR), align=(:center, :bottom), fontsize=12, color=C_NE)
@@ -649,7 +674,7 @@ end
 function fig_bias()
     fig = Figure(size=(1900, 1000), fontsize=14)
     for (row, v, name, cr, crd, cmap, unit) in ((1, :T, "SST", (-2, 30), (-4, 4), :thermal, "°C"), (2, :S, "SSS", (32, 38), (-1.5, 1.5), :haline, "g kg⁻¹"))
-        ne = bin(G1, NE_LON, NE_LAT, NE_AREA .* NE_WET, ne_annual(v == :T ? "T_0000m" : "S_0000m"))
+        ne = ne_on(G1, ne_annual(v == :T ? "T_0000m" : "S_0000m"))
         obs = woa(v, 0)
         _, hm = mapplot!(fig, (row, 1), G1, ne, "$(ne_label()): annual $name"; colorrange=cr, colormap=cmap)
         mapplot!(fig, (row, 2), G1, obs, "WOA23: annual $name"; colorrange=cr, colormap=cmap)
@@ -699,19 +724,7 @@ function fig_hovmoller()
     save_out("hovmoller_layer_theta_minus_WOA23.png", fig)
 end
 
-function fig_surface_series()
-    t, T = ne_series("fields_5day", "T_0000m_areamean"); _, S = ne_series("fields_5day", "S_0000m_areamean")
-    fig = Figure(size=(1500, 800), fontsize=15)
-    for (r, y, label) in ((1, T, "global-mean SST (°C)"), (2, S, "global-mean SSS (g kg⁻¹)"))
-        ax = Axis(fig[r, 1]; xlabel="model year", ylabel=label)
-        lines!(ax, model_year.(t), y; color=(C_NE, 0.4), linewidth=0.8)
-        ann = [(floor(Int, τ / YR)) for τ in t]; ys = sort(unique(ann))
-        lines!(ax, ys .+ 0.5, [mean(y[ann .== a]) for a in ys]; color=C_NE, linewidth=2.5, label="annual mean")
-        vlines!(ax, NE_CHANGE_DAY / 365; color=:gray, linestyle=:dash)
-    end
-    footer!(fig, "Thin: 5-day means; thick: annual means. Global kinetic energy needs a new output.")
-    save_out("global_sst_sss.png", fig)
-end
+fig_surface_series() = fig_global()          # combined into 03_global_heat_salt_sst_sss.png
 
 #####
 ##### Run

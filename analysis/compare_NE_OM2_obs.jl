@@ -10,7 +10,8 @@
 #     Argo MLD climatology (Holte et al. 2017, density threshold), WOA23 1° decadal-average T/S.
 # Spin-up quantities (global/layer Θ and S drift) are model-only: NE vs OM2.
 #
-# Maps are area-weighted averages onto a regular lon/lat grid (0.25° for display, 1° for differences against 1° observations).
+# NE maps are remapped conservatively from the tripolar grid (latlon_regridding.jl; 1/6° for display, 1/4° or 1° for
+# differences against observations); OM2 and observations are area-weighted averages onto 0.25° or 1°.
 # Model Θ / absolute salinity are compared with WOA in-situ T and practical salinity scaled by 35.16504/35 (as the model's ECCO
 # initial condition); at the surface Θ ≈ T. OM2 practical salinity is scaled the same way.
 
@@ -56,6 +57,12 @@ end
 RegGrid(res) = RegGrid(res, collect(-180 + res/2:res:180), collect(-90 + res/2:res:90))
 const G25 = RegGrid(0.25)
 const G1 = RegGrid(1.0)
+const G6 = RegGrid(1 / 6, collect(range(-180 + 1 / 12; step = 1 / 6, length = 2160)), collect(range(-90 + 1 / 12; step = 1 / 6, length = 1080)))
+
+# Model (NumericalEarth) maps are remapped conservatively from the tripolar grid (latlon_regridding.jl): onto 1/6°
+# for showing them, onto 1/4° or 1° for differences against observations on those grids.
+include(joinpath(@__DIR__, "latlon_regridding.jl"))
+ne_on(g::RegGrid, M) = to_latlon(M, g === G6 ? 1 / 6 : g.res)
 
 "Area-weighted mean of `A` (any shape) onto `g`, binning by cell-centre lon/lat. Cells with non-finite A or zero weight are skipped."
 function bin(g::RegGrid, lon, lat, w, A)
@@ -328,7 +335,7 @@ end
 #####
 
 function fig_ssh()
-    ne = bin(G25, NE_LON, NE_LAT, NE_AREA .* NE_WET, ne_annual("ssh")); ne .-= areamean(G25, ne)
+    ne = ne_on(G25, ne_annual("ssh")); ne .-= areamean(G25, ne)
     mdt, _, _ = aviso(); mdt .-= areamean(G25, mdt)
     om2 = nothing
     if have_om2("ocean_2d_mean_2170-2179.nc")
@@ -344,6 +351,10 @@ function fig_ssh()
     if !isnothing(om2)
         d = ne .- om2
         mapplot!(fig, (2, 2), G25, d, @sprintf("NE − ACCESS-OM2-01 (RMS %.2f m)", rms(d)); colorrange=crd, colormap=Reverse(:RdBu))
+    end
+    if !isnothing(om2)
+        d = om2 .- mdt
+        mapplot!(fig, (2, 1), G25, d, @sprintf("ACCESS-OM2-01 − AVISO (RMS %.2f m)", rms(d)); colorrange=crd, colormap=Reverse(:RdBu))
     end
     d = ne .- mdt
     _, hmd = mapplot!(fig, (2, 3), G25, d, @sprintf("NE − AVISO (RMS %.2f m)", rms(d)); colorrange=crd, colormap=Reverse(:RdBu))
@@ -427,8 +438,7 @@ function fig_seasonal(; ne_name, om2_var, om2_scale = 1.0, obs_q, obs_label, tag
     models = Pair{String, Any}[]
     q1, q3 = ne_seasonal(ne_name, 1), ne_seasonal(ne_name, 3)
     if !isnothing(q1) && !isnothing(q3)
-        b(g, M) = bin(g, NE_LON, NE_LAT, NE_AREA .* NE_WET, M)
-        push!(models, "NE" => (label = ne_label(), Q = Dict(1 => (b(G25, q1), b(G1, q1)), 3 => (b(G25, q3), b(G1, q3)))))
+        push!(models, "NE" => (label = ne_label(), g = G6, Q = Dict(1 => (ne_on(G6, q1), ne_on(G1, q1)), 3 => (ne_on(G6, q3), ne_on(G1, q3)))))
     else
         @warn "NE seasonal maps of $ne_name not built yet (seasonal backfill)"
     end
@@ -439,20 +449,20 @@ function fig_seasonal(; ne_name, om2_var, om2_scale = 1.0, obs_q, obs_label, tag
             Dict(q => om2_scale .* mean([nan.(ds[om2_var][:, :, n]) for n in 1:nt if cld(mod1(n, 12), 3) == q]) for q in (1, 3))
         end
         o(gr, M) = bin(gr, g.lon, g.lat, g.area, M)
-        push!(models, "OM2" => (label = OM2_LABEL, Q = Dict(q => (o(G25, mq[q]), o(G1, mq[q])) for q in (1, 3))))
+        push!(models, "OM2" => (label = OM2_LABEL, g = G25, Q = Dict(q => (o(G25, mq[q]), o(G1, mq[q])) for q in (1, 3))))
     end
     for (name, m) in models
         fig = Figure(size=(1900, 900), fontsize=15)
         for (row, season, title, nhq, shq) in ((1, :summer, "summer (NH JAS, SH JFM)", 3, 1), (2, :winter, "winter (NH JFM, SH JAS)", 1, 3))
-            M25 = hemi(G25, m.Q[nhq][1], m.Q[shq][1]); M1 = hemi(G1, m.Q[nhq][2], m.Q[shq][2])
-            _, hm = mapplot!(fig, (row, 1), G25, M25, "$(m.label): $title"; colorrange=crs[row], colormap=cmap)
+            M25 = hemi(m.g, m.Q[nhq][1], m.Q[shq][1]); M1 = hemi(G1, m.Q[nhq][2], m.Q[shq][2])
+            _, hm = mapplot!(fig, (row, 1), m.g, M25, "$(m.label): $title"; colorrange=crs[row], colormap=cmap)
             mapplot!(fig, (row, 2), G1, obs[season], "$obs_label: $title"; colorrange=crs[row], colormap=cmap)
             Colorbar(fig[row, 3], hm; label="$quantity ($unit)")
             d = M1 .- obs[season]
             _, hmd = mapplot!(fig, (row, 4), G1, d, @sprintf("%s − obs (mean %+.2f, RMS %.2f)", name, areamean(G1, d), sqrt(nanmean(d .^ 2))); colorrange=crds[row], colormap=:balance)
             Colorbar(fig[row, 5], hmd; label="Δ $quantity ($unit)")
         end
-        footer!(fig, note * " Model maps shown at 0.25°, differences at 1°.")
+        footer!(fig, note * " NE maps remapped conservatively to 1/6° (OM2 binned to 0.25°); differences at 1°.")
         savefig("$(tag)_seasonal_$(name).png", fig)
     end
 end
@@ -566,7 +576,7 @@ function fig_tracer(var; depths = [0, 100, 500, 1000])
         tag = lpad(string(d), 4, '0') * "m"
         ne = ne_annual("$(var)_$tag")
         wet = NE_BOTTOM .< -max(d, 0.5); ne[.!wet] .= NaN
-        ne1 = bin(G1, NE_LON, NE_LAT, NE_AREA .* wet, ne)
+        ne1 = ne_on(G1, ifelse.(wet, ne, NaN))
         obs = woa(var, d)
         om1 = nothing
         if !isnothing(g) && (d == 0 || isfile(om2_path("ocean_3d_mean_2170-2179.nc")))
@@ -598,7 +608,7 @@ end
 #####
 
 function fig_model_pair(ne_name, om2_var, title, unit, file; ne_scale=1.0, om2_scale=1.0, cr=nothing, cmap=:balance)
-    ne = ne_scale .* bin(G25, NE_LON, NE_LAT, NE_AREA .* NE_WET, ne_annual(ne_name))
+    ne = ne_scale .* ne_on(G25, ne_annual(ne_name))
     om2 = nothing
     if have_om2("ocean_2d_mean_2170-2179.nc")
         g = om2_grid()
@@ -630,7 +640,7 @@ function fig_speed()
     u = ne_annual("u_0000m"); v = ne_annual("v_0000m")
     sp = sqrt.(u .^ 2 .+ v .^ 2)
     # write a temporary map name through the same path as the other pairs
-    ne = bin(G25, NE_LON, NE_LAT, NE_AREA .* NE_WET, sp)
+    ne = ne_on(G25, sp)
     om2 = nothing
     if have_om2("ocean_2d_mean_2170-2179.nc")
         g = om2_grid(); lon, lat, area = isnothing(g.lonu) ? (g.lon, g.lat, g.area) : (g.lonu, g.latu, g.areau)
