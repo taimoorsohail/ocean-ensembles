@@ -1,36 +1,47 @@
-"""ACCESS-OM2-01 RYF9091 (COSIMA, /g/data/ik11) abyssal overturning at 40° S through the whole run, for the
-comparison in ryf_diagnostics.jl (item 9). Kiss et al. (2020) definition: minus the minimum, over potential-density
-(σ₂ + 1000) classes at or above 1036 kg/m³, of the global overturning in density space summed from the light end.
-Writes a CSV: model days since 1900-01-01, AABW (Sv), one row per month.
+"""ACCESS-OM2-01 RYF9091 (COSIMA run, /g/data/cj50 behind /g/data/ik11) abyssal overturning for ryf_diagnostics.jl
+(item 9), as in Kiss et al. (2020): the global overturning streamfunction in potential density (σ₂ + 1000),
+ψ(φ, ρ) = northward transport of the water lighter than ρ (ty_trans_rho summed over longitude and from the light
+end), and AABW = −min ψ over the latitudes south of 50° S and the densities at or above 1036 kg/m³.
+Computed for each annual-mean ψ of the last ten years (2170–2179, outputs 1076–1115) and for their ten-year mean.
+Writes a CSV: year, AABW (Sv); the year 0 row is the ten-year mean ψ.
 Run on Gadi:  qsub om2_aabw_40S.pbs   (or python3 om2_aabw_40S.py <output.csv>)"""
-import glob, os, sys
+import sys
 import numpy as np
 import netCDF4 as nc
 
-run = "/g/data/ik11/outputs/access-om2-01/01deg_jra55v13_ryf9091"
-out = sys.argv[1] if len(sys.argv) > 1 else "om2_aabw_40S.csv"
-dirs = sorted(glob.glob(f"{run}/output[0-9]*"), key=lambda d: int(d.rsplit("output", 1)[1]))
-print(len(dirs), "output folders", flush=True)
-rows = []
-for d in dirs:
-    f = f"{d}/ocean/ocean.nc"
-    if not os.path.exists(f):
-        continue
-    with nc.Dataset(f) as ds:
-        if "ty_trans_rho" not in ds.variables:
-            continue
+run = "/g/data/cj50/access-om2/raw-output/access-om2-01/01deg_jra55v13_ryf9091"
+out = sys.argv[1] if len(sys.argv) > 1 else "om2_aabw_kiss.csv"
+RHO0 = 1035.0                                     # MOM5's reference density: kg/s → m³/s
+annual = {}                                       # year → [sum of monthly zonal transports (row, ρ), months]
+rho = None
+for o in range(1076, 1116):
+    with nc.Dataset(f"{run}/output{o}/ocean/ocean.nc") as ds:
         v = ds.variables["ty_trans_rho"]
-        ydim = v.dimensions[2]
-        y = ds.variables[ydim][:]
-        j = int(np.argmin(np.abs(y - (-40.0))))
-        rho = ds.variables[v.dimensions[1]][:]
-        scale = 1.0 if "Sv" in getattr(v, "units", "") else 1.0 / 1035e6       # kg/s -> Sv if needed
-        t = ds.variables["time"][:]
-        T = np.ma.filled(v[:, :, j, :], 0.0).sum(axis=2) * scale            # time x rho
-        psi = np.cumsum(T, axis=1)                                          # light to dense
-        dense = rho >= 1036.0
-        for n in range(T.shape[0]):
-            rows.append((float(t[n]), float(-psi[n, dense].min())))
-    print(os.path.basename(d), len(rows), flush=True)
-np.savetxt(out, np.array(rows), delimiter=",", header="days_since_1900,aabw_40S_Sv", comments="")
-print("wrote", out)
+        y = ds.variables["grid_yu_ocean"][:]
+        rows = np.where(y <= -50.0)[0]
+        rho = ds.variables["potrho"][:]
+        t = ds.variables["time"]
+        dates = nc.num2date(t[:], t.units, getattr(t, "calendar", "noleap"))
+        T = np.ma.filled(v[:, :, rows[0]:rows[-1] + 1, :], 0.0).sum(axis=3)    # time × ρ × row
+        for n, d in enumerate(dates):
+            s = annual.setdefault(d.year, [0.0, 0])
+            s[0] = s[0] + T[n].T / RHO0 / 1e6                                    # row × ρ, Sv
+            s[1] += 1
+    print(f"output{o} done", flush=True)
+
+dense = rho >= 1036.0
+def aabw(Z):
+    psi = np.cumsum(Z, axis=1)                    # transport of the water in this class and all lighter ones
+    return float(-psi[:, dense].min())
+
+lines = ["year,aabw_Sv"]
+means = []
+for year in sorted(annual):
+    total, months = annual[year]
+    if months < 12:
+        continue
+    means.append(total / months)
+    lines.append(f"{year},{aabw(total / months):.3f}")
+lines.append(f"0,{aabw(sum(means) / len(means)):.3f}")
+open(out, "w").write("\n".join(lines) + "\n")
+print("\n".join(lines))

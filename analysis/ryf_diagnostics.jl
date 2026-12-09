@@ -12,7 +12,7 @@
 #   ke         6. eddy, mean and total kinetic energy of the surface flow (5-day records, last ten years)
 #   moc        7. time-mean overturning in depth and σ₂: global, Atlantic, Indo-Pacific
 #   amoc       8. Atlantic overturning at 26.5° N (RAPID) and 34° S (SAMBA) through time
-#   aabw       9. abyssal (Antarctic Bottom Water) overturning at 40° S through time
+#   aabw       9. abyssal (Antarctic Bottom Water) overturning through time: −min ψ(σ₂) south of 50° S, σ₂ ≥ 36.0 (Kiss et al. 2020)
 #   pv         surface vorticity / f (snapshot)
 #   ssh        mean dynamic sea level vs AVISO (compare_NE_OM2_obs.jl), and sea-level variability vs AVISO
 #   speed      mean surface speed vs the drifter climatology (Laurindo et al. 2017)
@@ -578,27 +578,68 @@ function fig_amoc()
     save_out("08_amoc_rapid_samba.png", fig)
 end
 
-function fig_aabw()
-    fig = Figure(size=(1400, 600), fontsize=15)
-    ax = Axis(fig[1, 1]; title="Abyssal overturning at 40° S (northward flow of the densest water)", xlabel="model year", ylabel="Sv")
-    for (σmin, c) in ((36.8, C_NE), (37.0, :steelblue))
-        t, a = overturning_records((fh, r, lat) -> begin
-            n = argmin(abs.(lat .- (-40.0))); tr = Float64.(fh["$r/psi_sigma2"][n, :, 1]); edges = fh["sigma2_edges"]
-            dense = reverse(cumsum(reverse(tr)))           # northward transport of water denser than the lower edge of each bin
-            ks = [k for k in 2:length(tr) if edges[k-1] ≥ σmin]
-            maximum(dense[ks]) / 1e6
-        end)
-        lines!(ax, t ./ YR, a; color=(c, 0.35), linewidth=1)
-        w = 7                                                   # ± 7 records: a 75-day running mean
-        sm = [mean(a[max(1, i - w):min(end, i + w)]) for i in eachindex(a)]
-        lines!(ax, t ./ YR, sm; color=c, linewidth=2.5, label=@sprintf("model, σ₂ ≥ %.1f: 75-day running mean (mean %.1f Sv)", σmin, mean(a)))
+"""
+Abyssal (Antarctic Bottom Water) overturning as in Kiss et al. (2020): the global overturning streamfunction in σ₂,
+ψ(φ, σ₂) = northward transport of the water lighter than σ₂ (summed from the light end), and AABW = −min ψ over the
+latitudes south of 50° S and the densities at or above 1036 kg m⁻³ (σ₂ ≥ 36.0): positive for a northward flow of
+dense water at depth (and its southward return above).
+"""
+function aabw_kiss(fh, r, lat)
+    edges = fh["sigma2_edges"]
+    south = findall(<=(-50.0), lat)
+    ψ = cumsum(Float64.(fh["$r/psi_sigma2"][south, :, 1]); dims=2)     # column k: water lighter than edges[k]
+    dense = findall(>=(36.0), edges)
+    return -minimum(ψ[:, dense]) / 1e6
+end
+
+"σ₂ transport (latitude × bin, global) south of 50° S averaged over each model year and over the whole record"
+function ne_sigma_south_means()
+    years = Dict{Int, Tuple{Matrix{Float64}, Float64}}(); total = nothing; w = 0.0; lat = nothing; edges = nothing
+    for f in LT_FILES
+        jldopen(joinpath(ROOT, "outputs", "RYF_control", f)) do fh
+            lat = fh["latitudes"]; edges = fh["sigma2_edges"]
+            south = lat .<= -50
+            for k in keys(fh["records"])
+                r = "records/$k"; s = fh["$r/density_seconds"]; s > 0 || continue
+                A = s .* Float64.(fh["$r/psi_sigma2"][south, :, 1])
+                y = floor(Int, (fh["$r/time"] - s / 2) / YR)
+                acc, sec = get(years, y, (zeros(size(A)), 0.0)); years[y] = (acc .+ A, sec + s)
+                total = something(total, zeros(size(A))) .+ A; w += s
+            end
+        end
     end
-    band!(ax, [0, 1e3], [20, 20], [50, 50]; color=(:gray, 0.15))
-    hlines!(ax, [12, 15]; color=C_OM2, linestyle=:dash, label="ACCESS-OM2-01 IAF, 12–15 Sv (Kiss et al. 2020, text)")
-    xlims!(ax, extrema(overturning_records((fh, r, lat) -> 0.0)[1] ./ YR)...)
+    return years, total ./ w, w, edges
+end
+aabw_of(T, edges) = (ψ = cumsum(T; dims=2)[:, 1:length(edges)]; -minimum(ψ[:, edges .>= 36.0]) / 1e6)
+
+function fig_aabw()
+    years, mean_T, seconds, edges = ne_sigma_south_means()
+    t, a = overturning_records(aabw_kiss)
+    fig = Figure(size=(1400, 650), fontsize=15)
+    ax = Axis(fig[1, 1]; title="Abyssal overturning: −min ψ(σ₂) south of 50° S, σ₂ ≥ 36.0 (1036 kg m⁻³), Kiss et al. (2020)",
+              xlabel="model year (NumericalEarth); ACCESS-OM2-01 years 2170–2179 drawn over the same span", ylabel="Sv")
+    lines!(ax, t ./ YR, a; color=(C_NE, 0.25), linewidth=1, label="NumericalEarth, each 5-day ψ (inflated by eddy noise)")
+    for (y, (T, sec)) in sort(collect(years))
+        v = aabw_of(T ./ sec, edges)
+        lines!(ax, [y, y + 1], [v, v]; color=C_NE, linewidth=4)
+        text!(ax, y + 0.5, v; text=@sprintf("%.1f (%.0f%% of the year)", v, 100 * sec / YR), align=(:center, :bottom), fontsize=12, color=C_NE)
+    end
+    whole = aabw_of(mean_T, edges)
+    hlines!(ax, whole; color=C_NE, linestyle=:dash, linewidth=2, label=@sprintf("NumericalEarth, ψ averaged over %.1f years: %.1f Sv", seconds / YR, whole))
+    om2 = joinpath(OBS, "cache", "om2_aabw_kiss.csv")
+    if isfile(om2)
+        rows = [split(l, ",") for l in readlines(om2)[2:end]]
+        yearly = [(parse(Int, r[1]), parse(Float64, r[2])) for r in rows if r[1] != "0"]
+        mean10 = only(parse(Float64, r[2]) for r in rows if r[1] == "0")
+        x0 = floor(t[1] / YR)
+        scatter!(ax, x0 .+ range(0, (t[end] - t[1]) / YR; length=length(yearly)), last.(yearly); color=C_OM2, markersize=10,
+                 label=@sprintf("ACCESS-OM2-01 RYF9091, annual means 2170–2179 (%.1f–%.1f Sv)", extrema(last.(yearly))...))
+        hlines!(ax, mean10; color=C_OM2, linestyle=:dash, linewidth=2, label=@sprintf("ACCESS-OM2-01, ψ averaged over 2170–2179: %.1f Sv", mean10))
+    end
     axislegend(ax; position=:lt, framevisible=false, labelsize=11)
-    footer!(fig, "Thin: 5-day means; thick: 75-day running means. Grey band: observational estimates 20–50 Sv (Sloyan & Rintoul 2001; Lumpkin & Speer 2007; Talley 2013). The ACCESS-OM2-01 RYF time series is not on Spartan (it needs ty_trans_rho from the COSIMA archive).")
-    save_out("09_aabw_40S.png", fig)
+    footer!(fig, "Thick bars: ψ averaged over each NumericalEarth model year (coverage in brackets). ψ: the transport across true latitude circles sorted by σ₂ every step (latitude_transports.jl); " *
+                 "ACCESS-OM2-01: ty_trans_rho (pot. density ref. 2000 dbar), monthly means. Observational estimates of the abyssal cell: 20–50 Sv, poorly constrained.")
+    save_out("09_aabw.png", fig)
 end
 
 #####

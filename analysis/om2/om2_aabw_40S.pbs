@@ -4,11 +4,11 @@
 #PBS -l ncpus=1
 #PBS -l mem=16GB
 #PBS -l walltime=08:00:00
-#PBS -l storage=gdata/ik11+gdata/xp65+gdata/e14+scratch/v46
+#PBS -l storage=gdata/ik11+gdata/cj50+gdata/xp65+gdata/e14+scratch/v46
 #PBS -l wd
 #PBS -N om2_aabw
 #PBS -j oe
 #PBS -o /scratch/v46/txs156/ne-runs/notes/
-# ACCESS-OM2-01 RYF abyssal overturning at 40° S (om2_aabw_40S.py). Submit: qsub om2_aabw_40S.pbs
+# ACCESS-OM2-01 RYF abyssal overturning (Kiss et al. 2020 definition), 2170–2179 (om2_aabw_40S.py). Submit: qsub om2_aabw_40S.pbs
 module use /g/data/xp65/public/modules; module load conda/analysis3
-python3 /g/data/e14/txs156/ne-runs/gadi-ensembles/analysis/om2/om2_aabw_40S.py /scratch/v46/txs156/ne-runs/notes/om2_aabw_40S.csv
+python3 /g/data/e14/txs156/ne-runs/gadi-ensembles/analysis/om2/om2_aabw_40S.py /scratch/v46/txs156/ne-runs/notes/om2_aabw_kiss.csv
