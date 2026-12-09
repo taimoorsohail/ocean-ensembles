@@ -154,14 +154,14 @@ end
 """
     add_output_window_alignment!(simulation, writer_groups...)
 
-Put every time-averaged output (5-day fields and integrals, monthly sea ice) on one shared time grid counted
-from 1 Jan 1958 00:00, the same for every member. Without this, each member's averaging windows start at
+Make every time-averaged output (5-day fields and integrals, monthly sea ice) use the same averaging windows in
+every member: windows counted from 1 Jan 1958 00:00. Without this, each member's averaging windows start at
 its own seed date, and members started on different days never have output at the same moments, so the
 ensemble spread (differences between members at the same time) cannot be computed.
 
 Oceananigans sets a schedule's start when the run begins (and restores it from checkpoints), so this is done
-by a callback on the first time step of each job. It changes a schedule only if it is not already on the
-shared grid, so it acts once per member. The averaging window in progress at that moment is restarted:
+by a callback on the first time step of each job. It changes a schedule only if its windows are not already
+counted from 1 Jan 1958, so it acts once per member. The averaging window in progress at that moment is restarted:
 that one record covers less than the full window; every record after it is a normal, aligned average.
 """
 function add_output_window_alignment!(simulation, writer_groups...)
@@ -175,15 +175,15 @@ function add_output_window_alignment!(simulation, writer_groups...)
         t = sim.model.clock.time
         for writers in groups, (name, writer) in writers
             hasproperty(writer, :outputs) || continue
-            iaf_rerun && name == :sea_ice && continue     # a rerun keeps the original sea-ice grid (see below)
+            iaf_rerun && name == :sea_ice && continue     # a rerun keeps the original sea-ice windows (see below)
             averages = [o for o in values(writer.outputs) if o isa Oceananigans.OutputWriters.WindowedTimeAverage]
             isempty(averages) && continue
             schedules = vcat(Any[writer.schedule], Any[a.schedule for a in averages])
             all(s -> iszero(s.first_actuation_time), schedules) && continue
             for s in schedules
-                # Next output time on the member's own grid, and whether it already falls on the shared grid
-                # (members whose seed day is a multiple of the interval): then only the bookkeeping changes
-                # and the window in progress is kept.
+                # Next window end counted from the member's seed day, and whether it is already a window end
+                # counted from 1 Jan 1958 (members whose seed day is a multiple of the interval): then only the
+                # bookkeeping changes and the window in progress is kept.
                 next_own = s.first_actuation_time + (s.actuations + 1) * s.interval
                 n = round(Int, next_own / s.interval)
                 if abs(next_own - n * s.interval) < 60    # within a minute
@@ -195,7 +195,7 @@ function add_output_window_alignment!(simulation, writer_groups...)
                     hasproperty(s, :collecting) && (s.collecting = false)
                 end
             end
-            @info "Output $name aligned to a shared $(prettytime(writer.schedule.interval)) grid from 1 Jan 1958; next output at $(model_date((writer.schedule.actuations + 1) * writer.schedule.interval))"
+            @info "Output $name now averages over common $(prettytime(writer.schedule.interval)) windows counted from 1 Jan 1958; next output at $(model_date((writer.schedule.actuations + 1) * writer.schedule.interval))"
         end
         return nothing
     end
@@ -204,21 +204,21 @@ function add_output_window_alignment!(simulation, writer_groups...)
 end
 
 #####
-##### Reruns of a member's first years with its original output grids (IAF_RERUN=true)
+##### Reruns of a member's first years with its original averaging windows (IAF_RERUN=true)
 #####
-# The first runs of the earliest members wrote their time averages on grids counted from each member's own seed
-# day, not on the grids shared by every member (5 days, or 365/12 days for sea ice, from 1 Jan 1958), so their
-# early records cannot be combined exactly. A rerun from the seed repeats the original ocean exactly (same code,
-# same type of GPU, same time steps) and writes shared-grid outputs on the way:
-#   * The 5-day outputs go on the shared grid from the start. Their windows end at midnight, which is always the
+# The first runs of the earliest members averaged their output over windows counted from each member's own seed
+# day, not over the common windows of every member (5 days, or 365/12 days for sea ice, counted from 1 Jan 1958),
+# so their early records cannot be combined exactly. A rerun from the seed repeats the original ocean exactly
+# (same code, same type of GPU, same time steps) and writes output over the common windows on the way:
+#   * The 5-day outputs use the common windows from the start. Their windows end at midnight, which is always the
 #     end of a 45-minute step, so this changes no time step.
-#   * The monthly sea-ice writer keeps the member's own grid. Its windows end at odd hours (every 365/12 days),
+#   * The monthly sea-ice writer keeps the member's own windows. They end at odd hours (every 365/12 days),
 #     where Oceananigans shortens a step to land exactly on the window's end; those short steps are part of the
-#     original run. Its file (sea_ice_monthly_...) is compared with the original's to show the rerun is exact.
-#   * SharedMonthlySeaIce, called after every step, averages the sea ice over the shared monthly grid without
+#     original run. Its file (sea_ice_monthly_...) can be compared with the original's to show the rerun is exact.
+#   * SharedMonthlySeaIce, called after every step, averages the sea ice over the common monthly windows without
 #     changing any time step (a callback called every step is not scheduled in time) into sea_ice_aligned_....
-# Run in outputs/_rerun/<member>/ (OUTPUT_ROOT), with IAF_STOP_DATE set to where the original moved onto the
-# shared grids. See claude-notes/scripts/rerun_misaligned.sh.
+# Run in outputs/_rerun/<member>/ (OUTPUT_ROOT), with IAF_STOP_DATE set to where the original switched to the
+# common windows. See claude-notes/scripts/rerun_misaligned.sh.
 const iaf_rerun = get(ENV, "IAF_RERUN", "false") == "true"
 const sea_ice_month = 365days / 12          # 2,628,000 s exactly, so window ends are exact in Float64
 
@@ -282,7 +282,7 @@ function Oceananigans.restore_prognostic_state!(s::SharedMonthlySeaIce, from)
     from === nothing && return s
     copyto!(s.sum, on_architecture(architecture(s.concentration), from.sum))
     s.extent_sums .= from.extent_sums; s.seconds = from.seconds; s.last_time = from.last_time
-    @info @sprintf("Shared-grid sea ice: continuing the month in progress (%.2f days averaged)", s.seconds / 86400)
+    @info @sprintf("Sea ice over common monthly windows: continuing the month in progress (%.2f days averaged)", s.seconds / 86400)
     return s
 end
 
@@ -293,7 +293,7 @@ function add_shared_monthly_sea_ice!(simulation, run_id)
     filepath = joinpath(output_path, @sprintf("sea_ice_aligned_sxtdeg_IAF_run%04d.jld2", run_id))
     s = SharedMonthlySeaIce(concentration, extents, zero(interior(concentration)), zeros(2), 0.0, 0.0, filepath)
     add_callback!(simulation, s, IterationInterval(1); name = :shared_monthly_sea_ice)
-    @info "Rerun: shared-grid monthly sea ice written to $filepath"
+    @info "Rerun: sea ice averaged over common monthly windows written to $filepath"
     return s
 end
 

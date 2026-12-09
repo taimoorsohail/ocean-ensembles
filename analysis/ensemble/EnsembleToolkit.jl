@@ -36,7 +36,7 @@ const POSTPROCESSED = get(ENV, "ENSEMBLE_POSTPROCESSED", joinpath(ROOT, "postpro
 const ENSEMBLE_DIR = joinpath(POSTPROCESSED, "_ensemble")
 const MACHINE = get(ENV, "ENSEMBLE_MACHINE", "spartan")
 const REFERENCE_DATE = DateTime(1958, 1, 1)
-const WINDOW = 5 * 86400.0            # the 5-day output grid, counted from 1 Jan 1958
+const WINDOW = 5 * 86400.0            # the common 5-day averaging windows, counted from 1 Jan 1958
 const COHORTS = (:march, :september)
 const Nx, Ny = 2160, 1080
 
@@ -60,7 +60,7 @@ seed_start(member) = parse(Float64, strip(readlines(joinpath(OUTPUTS, member, "s
 model_date(t) = REFERENCE_DATE + Millisecond(round(Int, 1000t))
 model_time(date) = (DateTime(date) - REFERENCE_DATE) / Millisecond(1000)
 
-on_grid(t) = abs(t - round(t / WINDOW) * WINDOW) < 60
+ends_common_window(t) = abs(t - round(t / WINDOW) * WINDOW) < 60
 """Calendar year of a 5-day record (records are stamped at the end of their window)."""
 record_year(t) = year(model_date(t - WINDOW / 2))
 
@@ -192,9 +192,9 @@ end
     accumulate_file!(member, file)
 
 Add the aligned, full 5-day records of a member's fields_5day file to the running ensemble statistics of their
-dates. A record counts if it lies on the shared 5-day grid, its whole window lies after the member's start, and
+dates. A record counts if it ends a common 5-day window, its whole window lies after the member's start, and
 the member wrote no other record inside that window (which marks the short window written when a member's output
-was moved onto the shared grid). Each record is added once, however often the file is processed.
+switched to the common windows). Each record is added once, however often the file is processed.
 """
 function accumulate_file!(member, file)
     occursin(r"^IAF_m\d\d$", member) || return 0
@@ -210,7 +210,7 @@ function accumulate_file!(member, file)
         append!(ledger.seen, last.(keys_times))
         all_seen = sort(unique(ledger.seen))
         for (key, t) in keys_times
-            on_grid(t) || continue
+            ends_common_window(t) || continue
             t - WINDOW >= start - 60 || continue
             any(s -> t - WINDOW + 60 < s < t - 60, all_seen) && continue     # a shorter, transitional window
             t in ledger.used && continue

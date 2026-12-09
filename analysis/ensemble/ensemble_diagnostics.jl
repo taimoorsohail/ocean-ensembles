@@ -44,14 +44,14 @@ report("Members with output: ", join(active_members, " "))
 isfinite(START) && report("Model dates from ", Date(model_date(START)), " on")
 
 # Members' time series from START on, aligned records only. Members started out writing averages counted from
-# their own seed day and were later moved onto grids shared by every member (5 days, or 365/12 days for sea ice,
-# from 1 Jan 1958). Only records on the shared grid that come exactly one window after the member's previous
-# record are kept, so every value averages the same days in every member (the short window written while a
-# member was moved onto the grid is dropped too).
+# their own seed day and were later switched to the common windows of every member (5 days, or 365/12 days for
+# sea ice, counted from 1 Jan 1958). Only records that end a common window and come exactly one window after the
+# member's previous record are kept, so every value averages the same days in every member (the short window
+# written when a member switched is dropped too).
 const ICE_STEP = 365 / 12 * 86400
-on_shared_grid(t, step) = abs(t - round(t / step) * step) < 60
+ends_common_window(t, step) = abs(t - round(t / step) * step) < 60
 function aligned(s; step = WINDOW)
-    keep = [s.t[i] >= START && on_shared_grid(s.t[i], step) && i > 1 && abs(s.t[i] - s.t[i-1] - step) < 60 for i in eachindex(s.t)]
+    keep = [s.t[i] >= START && ends_common_window(s.t[i], step) && i > 1 && abs(s.t[i] - s.t[i-1] - step) < 60 for i in eachindex(s.t)]
     return (t = s.t[keep], values = s.values[keep])
 end
 member_series(m, names; step = WINDOW) = Dict(k => aligned(v; step) for (k, v) in run_series(m, names))
