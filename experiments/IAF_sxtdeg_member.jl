@@ -26,6 +26,9 @@ mkpath(ENV["NOTES_DIR"])
 let root = get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles/outputs")
     flags = (joinpath(root, "IAF_logs", "LATITUDE_TRANSPORTS_ON"), joinpath(root, member, "LATITUDE_TRANSPORTS_ON"))
     haskey(ENV, "LATITUDE_TRANSPORTS") || (ENV["LATITUDE_TRANSPORTS"] = string(any(isfile, flags)))
+    # The same for the straits, hydrographic lines and heat transport (ocean_sections.jl): OCEAN_SECTIONS_ON
+    section_flags = (joinpath(root, "IAF_logs", "OCEAN_SECTIONS_ON"), joinpath(root, member, "OCEAN_SECTIONS_ON"))
+    haskey(ENV, "OCEAN_SECTIONS") || (ENV["OCEAN_SECTIONS"] = string(any(isfile, section_flags)))
 end
 include(joinpath(@__DIR__, "RYF_sxtdeg_serial.jl"))
 

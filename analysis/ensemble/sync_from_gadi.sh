@@ -31,7 +31,7 @@ if $G gadi "test -d $SC/postprocessed/_ensemble/pending/gadi" 2>/dev/null; then
 fi
 for m in $($G gadi "cd $SC/outputs && ls -d IAF_m[0-9][0-9] 2>/dev/null" 2>/dev/null | quiet); do
     mkdir -p $OUT/$m
-    rsync -a --include='latitude_transports*.jld2' --include='DONE' --exclude='*' -e "$G" gadi:$SC/outputs/$m/ $OUT/$m/ 2>&1 | quiet
+    rsync -a --include='latitude_transports*.jld2' --include='ocean_sections*.jld2' --include='DONE' --exclude='*' -e "$G" gadi:$SC/outputs/$m/ $OUT/$m/ 2>&1 | quiet
 done
 # Storm windows (outputs/IAF_logs/storm_windows.txt, added by add_storm_window.py when a run blows up): each
 # machine gets the lines it is missing from the other, so a storm found on one protects the members on both.

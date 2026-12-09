@@ -91,8 +91,8 @@ for rundir in "$OUT"/*/; do
     run=$(basename "$rundir")
     shopt -s nullglob
     outputs=()
-    # Checkpoints are archived separately; latitude-transport files (latitude_transports.jl, small) stay on disk
-    for f in "$rundir"*.jld2; do [[ $(basename "$f") == *checkpoint* || $(basename "$f") == latitude_transports* ]] || outputs+=("$f"); done
+    # Checkpoints are archived separately; latitude-transport and ocean-section files (latitude_transports.jl, ocean_sections.jl; small) stay on disk
+    for f in "$rundir"*.jld2; do [[ $(basename "$f") == *checkpoint* || $(basename "$f") == latitude_transports* || $(basename "$f") == ocean_sections* ]] || outputs+=("$f"); done
 
     # 1. closed output files
     closed=()

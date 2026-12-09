@@ -92,7 +92,7 @@ for rundir in $SC/outputs/*/; do
 
     # 2. Finished .jld2 output files (not checkpoints)
     # latitude-transport files (latitude_transports.jl, small) stay on disk for analysis
-    outs=(); for f in $rundir*_run[0-9]*.jld2; do [[ $(basename $f) == *checkpoint* || $(basename $f) == latitude_transports* ]] || outs+=($f); done
+    outs=(); for f in $rundir*_run[0-9]*.jld2; do [[ $(basename $f) == *checkpoint* || $(basename $f) == latitude_transports* || $(basename $f) == ocean_sections* ]] || outs+=($f); done
     closed=()
     for f in "${outs[@]}"; do
         s=$(stem_of $f); p=$(part_of $f); r=$(run_of $f); newer=0

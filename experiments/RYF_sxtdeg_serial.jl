@@ -985,7 +985,11 @@ const DiagnosticConstantField = Union{ConstantField, ZeroField, OneField}
 # Overturning and zonal means across true latitude circles (latitude_transports.jl), an extra 5-day output.
 # Off unless LATITUDE_TRANSPORTS=true; when off the file is not even loaded.
 const latitude_transports_on = get(ENV, "LATITUDE_TRANSPORTS", "false") == "true"
-latitude_transports_on && include(joinpath(@__DIR__, "latitude_transports.jl"))
+# Transports through straits, full-depth hydrographic lines and heat transport across latitudes (ocean_sections.jl,
+# which reuses latitude_transports.jl), plus the "extra_5day" writer. Off unless OCEAN_SECTIONS=true.
+const ocean_sections_on = get(ENV, "OCEAN_SECTIONS", "false") == "true"
+(latitude_transports_on || ocean_sections_on) && include(joinpath(@__DIR__, "latitude_transports.jl"))
+ocean_sections_on && include(joinpath(@__DIR__, "ocean_sections.jl"))
 
 function add_run_output_writers!(simulation, ocean, grid, run_id; forcing=:RYF)
     run_id_leading = lpad(string(run_id), 4, '0')
@@ -1103,6 +1107,25 @@ function add_run_output_writers!(simulation, ocean, grid, run_id; forcing=:RYF)
     if latitude_transports_on
         LatitudeTransportDiagnostics.add_latitude_transports!(simulation, ocean.model;
             filepath=joinpath(output_path, "latitude_transports" * suffix * ".jld2"))
+    end
+
+    # 8. Transports through straits and along full-depth hydrographic lines, and heat and salt transport across
+    #    latitudes (ocean_sections.jl); and a 5-day writer of the depth-integrated transport (for the barotropic
+    #    streamfunction) and the sea-ice volume per unit area (concentration × thickness)
+    if ocean_sections_on
+        OceanSectionDiagnostics.add_ocean_sections!(simulation, ocean.model;
+            filepath=joinpath(output_path, "ocean_sections" * suffix * ".jld2"))
+        extra_outputs = (; U_depth_integral = Field(Integral(ocean.model.velocities.u, dims=3)),
+                           V_depth_integral = Field(Integral(ocean.model.velocities.v, dims=3)),
+                           ice_volume_per_area = Field(ℵ * sea_ice_model.ice_thickness))
+        @time simulation.output_writers[:extra] = JLD2Writer(simulation.model, extra_outputs;
+                                                             dir=output_path,
+                                                             schedule=output_interval,
+                                                             filename="extra_5day" * suffix,
+                                                             file_splitting=yearly_file_splitting(),
+                                                             with_halos=false,
+                                                             overwrite_files=true,
+                                                             array_type=Array{Float32})
     end
 
     return nothing
