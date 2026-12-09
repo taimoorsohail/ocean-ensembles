@@ -7,7 +7,10 @@
 #   * wind: the strongest 10 m wind speed over the shelf (m/s)
 #   * surge: the largest wind speed squared divided by the water depth (m/s² ... a measure of how hard the
 #     wind pushes the water: wind stress grows like speed², and the same push speeds up shallow water more)
-# For each day it writes the largest value of each, and where the largest surge was.
+#   * exposure: how many shelf cells shallower than 100 m have winds of 25 m/s or more, summed over the day's
+#     8 times (a large storm sitting over a wide shallow shelf scores high; a small or fast one does not)
+#   * daily surge: the largest day-mean of speed² / depth at any one cell (a storm that stays)
+# For each day it writes the largest value of each, and where.
 #
 # Run on Gadi (the forcing for all years is there):
 #   julia --project -t 12 storm_scan.jl <grid_coords.jld2> <output.csv> [first year] [last year]
@@ -50,16 +53,26 @@ function scan_year(year, depth, jra_lon, jra_lat)
                 u = u_file["uas"][:, :, steps]
                 v = v_file["vas"][:, :, steps]
                 wind_max = 0.0; surge_max = 0.0; where = (0.0, 0.0, 0.0, 0.0)
-                for s in axes(u, 3), c in shelf
-                    W = sqrt(u[c, s]^2 + v[c, s]^2)
-                    wind_max = max(wind_max, W)
-                    surge = W^2 / depth[c]
-                    if surge > surge_max
-                        surge_max = surge
-                        where = (jra_lon[c[1]], jra_lat[c[2]], depth[c], W)
+                exposure = 0                    # shelf cells under 100 m with winds of 25 m/s or more, summed over the day's times
+                daily_surge = 0.0; daily_where = (0.0, 0.0, 0.0)   # largest day-mean of speed² / depth, and where
+                for c in shelf
+                    mean_surge = 0.0
+                    for s in axes(u, 3)
+                        W = sqrt(u[c, s]^2 + v[c, s]^2)
+                        wind_max = max(wind_max, W)
+                        surge = W^2 / depth[c]
+                        mean_surge += surge / size(u, 3)
+                        (W >= 25 && depth[c] <= 100) && (exposure += 1)
+                        if surge > surge_max
+                            surge_max = surge
+                            where = (jra_lon[c[1]], jra_lat[c[2]], depth[c], W)
+                        end
+                    end
+                    if mean_surge > daily_surge
+                        daily_surge = mean_surge; daily_where = (jra_lon[c[1]], jra_lat[c[2]], depth[c])
                     end
                 end
-                push!(rows, @sprintf("%s,%.2f,%.3f,%.2f,%.2f,%.1f,%.2f", day, wind_max, surge_max, where...))
+                push!(rows, @sprintf("%s,%.2f,%.3f,%.2f,%.2f,%.1f,%.2f,%d,%.3f,%.2f,%.2f,%.1f", day, wind_max, surge_max, where..., exposure, daily_surge, daily_where...))
             end
         end
     end
@@ -82,7 +95,7 @@ Threads.@threads for n in eachindex(years)
 end
 
 open(output, "w") do io
-    println(io, "date,wind_max,surge_max,surge_lon,surge_lat,surge_depth,surge_wind")
+    println(io, "date,wind_max,surge_max,surge_lon,surge_lat,surge_depth,surge_wind,exposure,daily_surge,daily_lon,daily_lat,daily_depth")
     foreach(rows -> foreach(r -> println(io, r), rows), results)
 end
 @info "wrote $output"
