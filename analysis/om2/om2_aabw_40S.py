@@ -9,7 +9,8 @@ import netCDF4 as nc
 
 run = "/g/data/ik11/outputs/access-om2-01/01deg_jra55v13_ryf9091"
 out = sys.argv[1] if len(sys.argv) > 1 else "om2_aabw_40S.csv"
-dirs = sorted(glob.glob(f"{run}/output[0-9][0-9][0-9]"))
+dirs = sorted(glob.glob(f"{run}/output[0-9]*"), key=lambda d: int(d.rsplit("output", 1)[1]))
+print(len(dirs), "output folders", flush=True)
 rows = []
 for d in dirs:
     f = f"{d}/ocean/ocean.nc"
