@@ -5,14 +5,15 @@
 #PBS -l ncpus=24
 #PBS -l mem=240GB
 #PBS -l jobfs=20GB
-#PBS -l walltime=24:00:00
+#PBS -l walltime=06:00:00
 #PBS -l storage=scratch/v46+gdata/e14+gdata/qv56
 #PBS -l wd
 #PBS -W umask=027
 #PBS -j oe
 #PBS -o /scratch/v46/txs156/ne-runs/outputs/IAF_logs/
 #
-# One 24-hour job running two IAF ensemble members side by side on Gadi, one member per H200.
+# One 6-hour job running two IAF ensemble members side by side on Gadi, one member per H200 (short jobs start
+# sooner; each restarts from the members' newest checkpoints).
 # Two members share a job because Gadi lets one user run at most 6 jobs at once; the 1/12° run takes one.
 # Each member is the same model and code as on Spartan (IAF_sxtdeg_member.jl); only the paths differ.
 #
@@ -29,6 +30,11 @@
 # A run that blows up (NaNs) adds a short-time-step window to $SC/outputs/IAF_logs/storm_windows.txt and
 # the member tries again within the job (see run_member below).
 # When no member of the pair is left to run, the successor is cancelled and the chain ends.
+#
+# Budget (Dec 2026: 160 KSU of v46 for the ensemble until 31 Dec): every job adds the SU it used to
+# $SC/outputs/IAF_logs/su_ledger.tsv (7.5 SU per CPU-hour on gpuhopper). A job neither runs nor queues a successor
+# if the ledger plus the most this job and the other running ensemble jobs can still use would pass the budget in
+# IAF_logs/SU_BUDGET (SU), or after the date in IAF_logs/SU_DEADLINE (e.g. 2026-12-31T23:00).
 source /g/data/e14/txs156/ne-runs/env.sh
 # These runs use one GPU each and Julia's own bundled MPI library (the project's MPIPreferences say OpenMPI_jll).
 # env.sh loads Gadi's system OpenMPI for the 1/12° run; its libraries would be picked up first and break the
@@ -52,6 +58,24 @@ runnable() {   # runnable <member>: true if this member should run in this job
 todo=(); for m in $MEMBERS; do runnable $m && todo+=($m) || log $m "not run (DONE, STOP or three failed runs)"; done
 [ ${#todo[@]} -eq 0 ] && { echo "no member of '$MEMBERS' left to run; chain ends"; exit 0; }
 
+# Budget and deadline
+LEDGER=$LOGS/su_ledger.tsv; touch $LEDGER
+RATE=7.5                                                   # SU per CPU-hour on gpuhopper
+wall_h=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.walltime = //p' | awk -F: '{print $1 + $2/60 + $3/3600}')
+ncpus=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.ncpus = //p')
+job_max=$(awk -v r=$RATE -v n=$ncpus -v h=$wall_h 'BEGIN{print r * n * h}')
+spent=$(awk -F'\t' '{s += $3} END {print s + 0}' $LEDGER)
+others=$(qstat -u $USER 2>/dev/null | awk -v me=${PBS_JOBID%%.*} '$4 ~ /^IAF_m/ && $10 == "R" && $1 !~ me' | wc -l)
+budget=$(cat $LOGS/SU_BUDGET 2>/dev/null || echo 0)
+deadline=$(cat $LOGS/SU_DEADLINE 2>/dev/null || echo 2100-01-01)
+committed=$(awk -v s=$spent -v o=$others -v m=$job_max 'BEGIN{print s + (o + 1) * m}')
+if awk -v c=$committed -v b=$budget 'BEGIN{exit !(c > b)}' || [ $(date +%s) -gt $(date -d "$deadline" +%s) ]; then
+    for m in "${todo[@]}"; do log $m "SU budget or deadline reached (spent $spent of $budget SU, $others other jobs running, deadline $deadline): not run, chain ends"; done
+    exit 0
+fi
+start=$(date +%s)
+trap 'used=$(awk -v r=$RATE -v n=$ncpus -v t=$(( $(date +%s) - start )) "BEGIN{print r * n * t / 3600}"); printf "%s\t%s\t%.1f\n" "$(date "+%F %T")" "${PBS_JOBID%%.*} $MEMBERS" $used >> $LEDGER' EXIT
+
 # Successor first, so it is queued for the whole time this job runs
 next=$(qsub -N ${PBS_JOBNAME} -W depend=afterany:$PBS_JOBID -v MEMBERS="$MEMBERS" $SELF)
 for m in "${todo[@]}"; do log $m "next job $next queued"; done
@@ -59,7 +83,7 @@ for m in "${todo[@]}"; do log $m "next job $next queued"; done
 # Upload finished output and archived checkpoints to Mediaflux (one archiver at a time)
 qstat -u $USER 2>/dev/null | grep -q ne_archive || qsub $GD/jobs/archive.pbs > /dev/null
 
-start=$(date +%s)
+start=${start:-$(date +%s)}
 wall=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.walltime = //p'); IFS=: read h mi s <<< "$wall"
 export JOB_END=$(( start + 10#$h*3600 + 10#$mi*60 + 10#$s ))
 
