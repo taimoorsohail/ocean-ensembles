@@ -1,0 +1,17 @@
+#!/bin/bash
+#PBS -P v46
+#PBS -q normal
+#PBS -l ncpus=12
+#PBS -l mem=32GB
+#PBS -l walltime=04:00:00
+#PBS -l storage=scratch/v46+gdata/e14+gdata/qv56
+#PBS -l wd
+#PBS -N storm_scan
+#PBS -j oe
+#PBS -o /scratch/v46/txs156/ne-runs/notes/
+# Scans the JRA55-do winds over shallow shelves for 1958-2019 (analysis/storm_scan.jl).
+# Submit with:  qsub $GD/gadi-ensembles/experiments/gadi_jobs/storm_scan.pbs
+source /g/data/e14/txs156/ne-runs/env.sh > /dev/null 2>&1
+cd $GD/gadi-ensembles/experiments/submission_scripts
+julia --project -t 12 $GD/gadi-ensembles/analysis/storm_scan.jl \
+    $SC/postprocessed/grid_coords.jld2 $SC/notes/storm_scan.csv ${FIRST_YEAR:-1958} ${LAST_YEAR:-2019}
