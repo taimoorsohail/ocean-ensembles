@@ -360,7 +360,7 @@ end
 ##### Surface 5-day records (surface5day/, made by ryf_extract_surface.jl): kinetic energy, sea level, speed, vorticity
 #####
 
-surface_files() = isdir(SURFACE5) ? sort(filter(f -> endswith(f, ".jld2"), readdir(SURFACE5; join=true))) : String[]
+surface_files() = isdir(SURFACE5) ? sort(filter(f -> occursin(r"year_\d+\.jld2$", f), readdir(SURFACE5; join=true))) : String[]
 
 "u, v at cell centres (m/s) from face values (mean of the two faces; the last column wraps)"
 centre_u(u) = 0.5 .* (u .+ circshift(u, (-1, 0)))
@@ -386,7 +386,7 @@ function surface_moments()
     end
     d = Dict("U" => U ./ n, "V" => V ./ n, "K2" => K2 ./ n, "H" => H ./ n, "H2" => H2 ./ n, "SP" => SP ./ n, "n" => n,
              "years" => collect(extrema(t) ./ YR), "files" => basename.(files))
-    jldsave(cache; d...)
+    jldsave(cache; (Symbol(k) => v for (k, v) in d)...)
     return d
 end
 
@@ -436,9 +436,9 @@ function fig_ssh_variability()
         bin(G25, repeat(lon, 1, length(lat)), repeat(lat', length(lon), 1), ones(length(lon), length(lat)), S)
     end
     fig = Figure(size=(1900, 1300), fontsize=14)
-    _, hm = mapplot!(fig, (1, 1), G25, log10.(ne), "model: σ of monthly SSH ($(length(months)) months)"; colorrange=(-2, -0.5), colormap=:viridis)
-    mapplot!(fig, (1, 2), G25, log10.(aviso_σ), "AVISO: σ of monthly SLA, 1993–2012, trend removed"; colorrange=(-2, -0.5), colormap=:viridis)
-    Colorbar(fig[1, 3], hm; label="log₁₀ m")
+    _, hm = mapplot!(fig, (1, 1:2), G25, log10.(ne), "model: σ of monthly SSH ($(length(months)) months)"; colorrange=(-2, -0.5), colormap=:viridis)
+    mapplot!(fig, (1, 3:5), G25, log10.(aviso_σ), "AVISO: σ of monthly SLA, 1993–2012, trend removed"; colorrange=(-2, -0.5), colormap=:viridis)
+    Colorbar(fig[1:3, 6], hm; label="log₁₀ m")
     regions = (("Agulhas", (5, 45), (-50, -25)), ("East Australian Current", (145, 175), (-45, -20)), ("Kuroshio", (125, 170), (20, 45)),
                ("Gulf Stream", (-85, -35), (25, 50)), ("Brazil–Malvinas", (-70, -30), (-55, -25)))
     for (n, (name, lons, lats)) in enumerate(regions)
@@ -481,8 +481,8 @@ function fig_pv()
     fcor = 2 * 7.292115e-5 .* sind.(NE_LAT)
     Ro = ζ ./ fcor; Ro[.!NE_WET .| (abs.(NE_LAT) .< 5) .| (ζ .== 0)] .= NaN
     fig = Figure(size=(1900, 1000), fontsize=14)
-    _, hm = mapplot!(fig, (1, 1:2), G25, bin(G25, NE_LON, NE_LAT, NE_AREA, Ro), @sprintf("surface ζ/f, 5-day mean ending model year %.2f", t / YR); colorrange=(-0.5, 0.5), colormap=:balance)
-    Colorbar(fig[1, 3], hm; label="ζ / f")
+    _, hm = mapplot!(fig, (1, 1:3), G25, bin(G25, NE_LON, NE_LAT, NE_AREA, Ro), @sprintf("surface ζ/f, 5-day mean ending model year %.2f", t / YR); colorrange=(-0.5, 0.5), colormap=:balance)
+    Colorbar(fig[1:2, 4], hm; label="ζ / f")
     for (c, (name, lons, lats)) in enumerate((("Gulf Stream", (-80, -40), (30, 50)), ("Agulhas", (10, 40), (-45, -30)), ("Kuroshio", (135, 170), (28, 45))))
         ax = Axis(fig[2, c]; title=name, aspect=DataAspect()); hidedecorations!(ax)
         heatmap!(ax, G25.lon, G25.lat, bin(G25, NE_LON, NE_LAT, NE_AREA, Ro); colorrange=(-0.5, 0.5), colormap=:balance, nan_color=:gray80)
