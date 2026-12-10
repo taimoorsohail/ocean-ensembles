@@ -98,6 +98,12 @@ end
 
 Oceananigans.initialize!(storm_time_step::StormTimeStep, simulation) = storm_time_step(simulation)
 
+# The callback keeps no state of its own, so a checkpoint stores nothing for it and restoring does nothing
+# (checkpoints written before this rule store the empty callback itself, which is ignored too).
+Oceananigans.prognostic_state(::StormTimeStep) = nothing
+Oceananigans.restore_prognostic_state!(storm_time_step::StormTimeStep, saved) = storm_time_step
+Oceananigans.restore_prognostic_state!(storm_time_step::StormTimeStep, ::Nothing) = storm_time_step
+
 """
     start_from_seed!(simulation, seed_file, start_time)
 
