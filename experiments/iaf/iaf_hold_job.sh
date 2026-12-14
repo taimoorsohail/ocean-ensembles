@@ -46,9 +46,10 @@ for k in 0 1; do
 done
 
 # One job step per node, each with that node's 3 GPUs, running hold_members.sh for that node's members
+# (--cpu-bind=none: without it Slurm refuses to start the step, "Unable to satisfy cpu bind request")
 for k in 0 1; do
     members=${lines[$k]:-}    # may be empty: hold_members.sh fills the node's free GPUs
-    srun -N1 -n1 -w ${nodes[$k]} --gres=gpu:3 -c 12 --mem=0 --exact \
+    srun -N1 -n1 -w ${nodes[$k]} --gres=gpu:3 -c 12 --mem=0 --exact --cpu-bind=none \
         bash $ROOT/experiments/iaf/hold_members.sh $SLURM_JOB_ID $members \
         > $ROOT/outputs/IAF_logs/hold_${SLURM_JOB_ID}_node$((k + 1)).log 2>&1 &
 done
