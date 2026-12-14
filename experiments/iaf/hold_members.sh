@@ -22,6 +22,7 @@ HOLD_END=$(date -d "$(squeue -h -j $HOLD -o %e)" +%s)
 SEGMENT=$((24 * 3600))
 HANDOVER=3600    # seconds before the hold ends when members go back to the job chain
 module load Julia/1.12.6
+source $ROOT/experiments/iaf/disk_guard.sh
 
 run_member() {   # run_member <member number> <gpu index>
     local m=$(printf 'IAF_m%02d' $1) gpu=$2
@@ -37,6 +38,12 @@ run_member() {   # run_member <member number> <gpu index>
             log "hold ends soon; handing the member back to the 4-hour job chain"
             bash $ROOT/experiments/iaf/setup_members.sh $1 | tee -a $out/chain.log
             return
+        fi
+        # Wait for room on the project disk (the storage watcher moves closed outputs to Mediaflux)
+        if ! disk_ok; then
+            log "only $(free_gb) GB free on the project disk; waiting until $DISK_RESUME_GB GB are free"
+            while ! disk_ok && [ $(( HOLD_END - $(date +%s) )) -ge $((HANDOVER + 1800)) ]; do sleep 600; done
+            continue
         fi
         export JOB_END=$(( now + SEGMENT < HOLD_END - HANDOVER ? now + SEGMENT : HOLD_END - HANDOVER ))
         export RUN_ID=$(( $(cat $out/last_run_id 2>/dev/null || echo 0) + 1 )); echo $RUN_ID > $out/last_run_id
@@ -63,6 +70,8 @@ run_member() {   # run_member <member number> <gpu index>
         if [ -n "$after" ] && [ "$after" != "$before" ]; then
             echo 0 > $out/failures
             log "run $RUN_ID ended (julia exit $status); model date $(cat $out/model_date.txt 2>/dev/null); checkpoint $(basename $after)"
+        elif ! disk_ok; then
+            log "run $RUN_ID ended (julia exit $status) WITHOUT a new checkpoint, with only $(free_gb) GB free on the disk; not counted as a failure"
         else
             echo $(( $(cat $out/failures 2>/dev/null || echo 0) + 1 )) > $out/failures
             log "run $RUN_ID ended (julia exit $status) WITHOUT a new checkpoint"

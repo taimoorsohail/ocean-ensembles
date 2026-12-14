@@ -306,6 +306,21 @@ function add_shared_monthly_sea_ice!(simulation, run_id)
     return s
 end
 
+# Disk guard: every 100 steps, check the free space on the disk that holds the outputs. Below DISK_STOP_GB
+# (default 100 GB) the run stops cleanly: it ends its run as at the end of a job, writing a checkpoint, so nothing
+# is lost; the job scripts then wait until the storage watcher has made room. Without this, a full disk made runs
+# crash while writing, three times in a row, and the members stopped (12 Dec 2026).
+const disk_stop_bytes = parse(Float64, get(ENV, "DISK_STOP_GB", "100")) * 1e9
+function stop_if_disk_full(simulation)
+    free = Base.diskstat(output_path).available
+    if free < disk_stop_bytes
+        @warn "Only $(round(free / 1e9; digits=1)) GB free on the output disk; stopping now (a checkpoint is written)"
+        touch(joinpath(output_path, "STOPPED_DISK_FULL"))
+        simulation.running = false
+    end
+    return nothing
+end
+
 function run_member_job()
     seed_lines = readlines(joinpath(output_path, "seed.txt"))
     seed_file = strip(seed_lines[1])
@@ -317,6 +332,8 @@ function run_member_job()
     add_output_window_alignment!(state.simulation, state.ocean.output_writers)
     state.simulation.callbacks[:storm_time_step] = Callback(StormTimeStep(), IterationInterval(1))
     iaf_rerun && add_shared_monthly_sea_ice!(state.simulation, run_id)
+    add_callback!(state.simulation, stop_if_disk_full, IterationInterval(100); name = :disk_guard)
+    rm(joinpath(output_path, "STOPPED_DISK_FULL"); force = true)
 
     candidates = checkpoint_candidates(default_checkpoint_prefix)
     latest = latest_valid_checkpoint(default_checkpoint_prefix)

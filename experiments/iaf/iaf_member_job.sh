@@ -36,6 +36,11 @@ log "next job $next queued"
 JOB_END=$(date -d "$(squeue -h -j $SLURM_JOB_ID -o %e)" +%s); export JOB_END
 RUN_ID=$(( $(cat $OUT/last_run_id 2>/dev/null || echo 0) + 1 )); echo $RUN_ID > $OUT/last_run_id; export RUN_ID MEMBER
 
+# Room on the project disk: wait up to 30 minutes, else end this job (the next one, already queued, tries again)
+source $ROOT/experiments/iaf/disk_guard.sh
+for i in $(seq 1 6); do disk_ok && break; [ $i = 1 ] && log "only $(free_gb) GB free on the project disk; waiting until $DISK_RESUME_GB GB are free"; sleep 300; done
+disk_ok || { log "still only $(free_gb) GB free; this job ends (the next one tries again)"; exit 0; }
+
 # The forcing for this year and the next must be on disk (the forcing manager copies it from Gadi)
 year=$( [ -s $OUT/model_date.txt ] && cut -c1-4 $OUT/model_date.txt || echo 1958 )
 ready() {
@@ -64,6 +69,8 @@ after=$(newest_checkpoint)
 if [ -n "$after" ] && [ "$after" != "$before" ]; then
     echo 0 > $OUT/failures
     log "run $RUN_ID ended (julia exit $status); model date $(cat $OUT/model_date.txt 2>/dev/null); checkpoint $(basename $after)"
+elif ! disk_ok; then
+    log "run $RUN_ID ended (julia exit $status) WITHOUT a new checkpoint, with only $(free_gb) GB free on the disk; not counted as a failure"
 else
     fails=$(( $(cat $OUT/failures 2>/dev/null || echo 0) + 1 )); echo $fails > $OUT/failures
     log "run $RUN_ID ended (julia exit $status) WITHOUT a new checkpoint ($fails in a row)"

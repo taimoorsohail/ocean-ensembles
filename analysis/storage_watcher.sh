@@ -15,6 +15,10 @@
 # Submitted as a Slurm job it resubmits itself every WATCH_INTERVAL; touch postprocessed/_pipeline/STOP to end the chain.
 # Usage:  sbatch storage_watcher.sh        (chain)       bash storage_watcher.sh      (one pass, here)
 #         FINAL=1 bash storage_watcher.sh  (also flush the last open files of finished runs)
+#         WATCH_LOOP=1 bash storage_watcher.sh   (passes one after another, 10 minutes apart, until STOP: for a long
+#                                                  CPU job, so the disk is cleared without waiting in the queue)
+# Each pass post-processes and uploads up to WATCH_JOBS run folders at once (default 4; each needs about one CPU
+# and up to ~12 GB of memory). The daily ensemble figures are made only with ENSEMBLE_DIAGNOSTICS=1.
 
 set -u
 ROOT=/data/gpfs/projects/punim2499/taimoor/gadi-ensembles
@@ -30,6 +34,14 @@ mkdir -p "$PIPE" "$PIPE/mf_logs"
 LOG=$PIPE/watcher.log
 MANIFEST=$PIPE/manifest.tsv     # date  run  file  bytes  mediaflux_path
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+WATCH_JOBS=${WATCH_JOBS:-4}
+
+# Loop mode: one pass after another, 10 minutes apart, until postprocessed/_pipeline/STOP exists
+if [ "${WATCH_LOOP:-0}" = 1 ]; then
+    log "loop started (${SLURM_JOB_ID:-$$@$(hostname)}), $WATCH_JOBS run folders at a time"
+    while [ ! -e "$PIPE/STOP" ]; do WATCH_LOOP=0 bash "$0"; sleep 600; done
+    log "loop stopped (STOP file)"; exit 0
+fi
 
 # Keep the chain alive first, so a failed pass does not end it
 if [ "${SLURM_JOB_NAME:-}" = storage_watcher ] && [ ! -e "$PIPE/STOP" ]; then
@@ -71,10 +83,10 @@ mf_size() {
 upload_verified() {
     local dest=$1; shift
     unimelb-mf-upload --csum-check --nb-workers 4 --split --create-parents --quiet \
-        --log-dir "$PIPE/mf_logs" --dest "$dest" "$@" > "$PIPE/last_upload.txt" 2>&1
+        --log-dir "$PIPE/mf_logs" --dest "$dest" "$@" > "$PIPE/last_upload_$(basename "$(dirname "$dest")").txt" 2>&1
     local status=$?
-    grep -q "Failed files: *0 files" "$PIPE/last_upload.txt" || status=1
-    [ $status -eq 0 ] || { log "upload to $dest failed (exit $status): $(tr -s ' ' < "$PIPE/last_upload.txt" | tail -3 | tr '\n' ' ')"; }
+    grep -q "Failed files: *0 files" "$PIPE/last_upload_$(basename "$(dirname "$dest")").txt" || status=1
+    [ $status -eq 0 ] || { log "upload to $dest failed (exit $status): $(tr -s ' ' < "$PIPE/last_upload_$(basename "$(dirname "$dest")").txt" | tail -3 | tr '\n' ' ')"; }
     for f in "$@"; do
         local local_size remote_size
         local_size=$(stat -c %s "$f"); remote_size=$(mf_size "$dest/$(basename "$f")")
@@ -87,15 +99,16 @@ stem_of() { basename "$1" .jld2 | sed -E 's/_part[0-9]+$//'; }
 part_of() { basename "$1" .jld2 | grep -oE '_part[0-9]+$' | grep -oE '[0-9]+' || echo 0; }
 run_of()  { basename "$1" | grep -oE '_run[0-9]+' | grep -oE '[0-9]+' | sed 's/^0*//'; }
 
-for rundir in "$OUT"/*/; do
+# One run folder: closed outputs -> post-processing -> Mediaflux -> delete; archived checkpoints -> Mediaflux
+process_run() {
+    local rundir=$1 run f g s p r newer max_run processed uploaded links
     run=$(basename "$rundir")
     shopt -s nullglob
-    outputs=()
+    local outputs=() closed=()
     # Checkpoints are archived separately; latitude-transport and ocean-section files (latitude_transports.jl, ocean_sections.jl; small) stay on disk
     for f in "$rundir"*.jld2; do [[ $(basename "$f") == *checkpoint* || $(basename "$f") == latitude_transports* || $(basename "$f") == ocean_sections* ]] || outputs+=("$f"); done
 
     # 1. closed output files
-    closed=()
     max_run=0
     for f in "${outputs[@]}"; do r=$(run_of "$f"); [ -n "$r" ] && [ "$r" -gt "$max_run" ] && max_run=$r; done
     for f in "${outputs[@]}"; do
@@ -111,15 +124,15 @@ for rundir in "$OUT"/*/; do
 
     if [ ${#closed[@]} -gt 0 ]; then
         log "$run: ${#closed[@]} closed file(s): $(for f in "${closed[@]}"; do basename "$f"; done | tr '\n' ' ')"
-        (cd "$ENVDIR" && julia --project "$ROOT/analysis/postprocess_chunk.jl" "$PP/$run" "${closed[@]}") > "$PIPE/last_postprocess.txt" 2>&1
-        processed=$(grep '^POSTPROCESSED ' "$PIPE/last_postprocess.txt" | cut -d' ' -f2-)
+        (cd "$ENVDIR" && julia --project "$ROOT/analysis/postprocess_chunk.jl" "$PP/$run" "${closed[@]}") > "$PIPE/last_postprocess_$run.txt" 2>&1
+        processed=$(grep '^POSTPROCESSED ' "$PIPE/last_postprocess_$run.txt" | cut -d' ' -f2-)
         uploaded=$(upload_verified "$MF/$run/raw" "${closed[@]}")
         for f in "${closed[@]}"; do
             if grep -qxF "$f" <<< "$processed" && grep -qxF "$f" <<< "$uploaded"; then
                 printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$run" "$(basename "$f")" "$(stat -c %s "$f")" "$MF/$run/raw" >> "$MANIFEST"
                 rm -f -- "$f" && log "$run: moved $(basename "$f")"
             else
-                grep -qxF "$f" <<< "$processed" || log "$run: post-processing failed for $(basename "$f") (see last_postprocess.txt); kept locally"
+                grep -qxF "$f" <<< "$processed" || log "$run: post-processing failed for $(basename "$f") (see last_postprocess_$run.txt); kept locally"
             fi
         done
     fi
@@ -132,7 +145,14 @@ for rundir in "$OUT"/*/; do
             rm -f -- "$f" && log "$run: archived checkpoint $(basename "$f")"
         done
     fi
+}
+
+# Up to WATCH_JOBS run folders at once
+for rundir in "$OUT"/*/; do
+    while [ "$(jobs -rp | wc -l)" -ge "$WATCH_JOBS" ]; do wait -n; done
+    process_run "$rundir" &
 done
+wait
 
 free_gb=$(df -BG --output=avail "$ROOT" | tail -1 | tr -dc '0-9')
 if [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
@@ -143,7 +163,7 @@ else
 fi
 # Ensemble diagnostic figures and report (figures/ensemble/), once a day
 REPORT=$ROOT/figures/ensemble/report.md
-if [ ! -e "$REPORT" ] || [ -n "$(find "$REPORT" -mmin +1200)" ]; then
+if [ "${ENSEMBLE_DIAGNOSTICS:-0}" = 1 ] && { [ ! -e "$REPORT" ] || [ -n "$(find "$REPORT" -mmin +1200)" ]; }; then
     (cd /data/gpfs/projects/punim2499/taimoor && julia --project=ocean-ensembles/experiments/submission_scripts \
         "$ROOT/analysis/ensemble/ensemble_diagnostics.jl") > "$PIPE/ensemble_diagnostics.txt" 2>&1 \
         && log "ensemble diagnostics updated" || log "ensemble diagnostics failed (see ensemble_diagnostics.txt)"

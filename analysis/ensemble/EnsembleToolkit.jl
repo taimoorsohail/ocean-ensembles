@@ -29,6 +29,34 @@ export ROOT, OUTPUTS, POSTPROCESSED, ENSEMBLE_DIR, ENSEMBLE_VARS, COHORTS
 export members, cohort_of, seed_start, model_date, model_time, grid_coords, ocean_mask
 export accumulate_file!, finalize!, merge_incoming!, pending_dates, yearly_statistics, spread_series
 export run_series, overturning_series, ensemble_matrix, preview!
+export with_ensemble_lock
+
+"""
+    with_ensemble_lock(f)
+
+Run `f()` while holding the lock on the ensemble's running totals (postprocessed/_ensemble/lock.d). The storage
+watcher post-processes several members at once, and two members of the same seed group add to the same files:
+without the lock one of the two additions could be lost. The lock is a folder (making a folder is atomic on GPFS,
+across nodes); a lock older than two hours is taken to be left over from a crash and removed.
+"""
+function with_ensemble_lock(f)
+    lock = joinpath(ENSEMBLE_DIR, "lock.d")
+    mkpath(ENSEMBLE_DIR)
+    while true
+        try
+            mkdir(lock); break
+        catch
+            isdir(lock) && time() - mtime(lock) > 7200 && rm(lock; recursive = true, force = true)
+            sleep(5)
+        end
+    end
+    write(joinpath(lock, "owner"), "$(getpid())@$(gethostname())")
+    try
+        return f()
+    finally
+        rm(lock; recursive = true, force = true)
+    end
+end
 
 const ROOT = get(ENV, "ENSEMBLE_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-ensembles")
 const OUTPUTS = get(ENV, "ENSEMBLE_OUTPUTS", joinpath(ROOT, "outputs"))
