@@ -14,7 +14,7 @@
 #PBS -o /scratch/v46/txs156/ne-runs/outputs/RYF_control/
 # Kept in git (gadi-ensembles/experiments/gadi_jobs); $GD/jobs/control_seg.pbs on Gadi is a link to this file.
 # One 48 h segment of the 1/6° RYF control on 1 H200. Takes the next run id from last_run_id, continues from
-# the newest checkpoint (Δt 45 min, to 100 model years) and stops 20 min before the walltime ends after
+# the newest checkpoint (Δt 45 min, to STOP_YEARS model years) and stops 20 min before the walltime ends after
 # writing a checkpoint. Same settings as Spartan's control_hold_runner.sh.
 # Submit:  qsub $GD/jobs/control_seg.pbs
 # Log:     $SC/outputs/RYF_control/gadi_<jobid>_run<N>.log
@@ -26,6 +26,11 @@ module unload openmpi
 export LD_LIBRARY_PATH=$(echo $LD_LIBRARY_PATH | tr : '\n' | grep -v 'mpishim\|openmpi' | paste -sd:)
 set -u
 export RUN_NAME=RYF_control OUTPUT_ROOT=$SC/outputs NOTES_DIR=$SC/notes/RYF_control
+# Extra diagnostics, on by default from run 51: overturning across true latitude circles, transports through
+# straits and hydrographic lines, and the extra 5-day output (depth-integrated velocities, ice volume, ...).
+export LATITUDE_TRANSPORTS=${LATITUDE_TRANSPORTS:-true} OCEAN_SECTIONS=${OCEAN_SECTIONS:-true}
+# Model year to stop at. The control passed year 98 in run 50 and keeps going alongside the ensemble (Spartan used 1000).
+export STOP_YEARS=${STOP_YEARS:-1000}
 OUT=$OUTPUT_ROOT/$RUN_NAME; mkdir -p $NOTES_DIR $OUT
 start=$(date +%s)
 wall=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.walltime = //p'); IFS=: read h m s <<< "$wall"
@@ -39,7 +44,7 @@ cd $GD/gadi-ensembles/experiments/submission_scripts
 julia --project -e '
 include(joinpath(ENV["GD"], "gadi-ensembles", "experiments", "RYF_sxtdeg_serial.jl"))
 state = build_simulation(GPU(), parse(Int, ARGS[1]); add_outputs=true)
-run_segment!(state; pickup=true, Δt=45minutes, stop_time=100*365days,
+run_segment!(state; pickup=true, Δt=45minutes, stop_time=parse(Int, ENV["STOP_YEARS"])*365days,
              wall_time_limit=parse(Int, ENV["JOB_END"]) - time() - 20*60)
 ' $run_id 2>&1 | tee -a $LOG
 echo "$(date) control run $run_id ended (exit ${PIPESTATUS[0]})" | tee -a $LOG
