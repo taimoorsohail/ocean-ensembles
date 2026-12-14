@@ -16,7 +16,7 @@
 # One 48 h segment of the 1/6° RYF control on 1 H200. Takes the next run id from last_run_id, continues from
 # the newest checkpoint (Δt 45 min, to STOP_YEARS model years) and stops 20 min before the walltime ends after
 # writing a checkpoint. Same settings as Spartan's control_hold_runner.sh.
-# Submit:  qsub $GD/jobs/control_seg.pbs
+# Submit:  qsub $GD/jobs/control_seg.pbs   (once; it then keeps itself going)
 # Log:     $SC/outputs/RYF_control/gadi_<jobid>_run<N>.log
 source /g/data/e14/txs156/ne-runs/env.sh
 # These runs use one GPU each and Julia's own bundled MPI library (the project's MPIPreferences say OpenMPI_jll).
@@ -32,6 +32,16 @@ export LATITUDE_TRANSPORTS=${LATITUDE_TRANSPORTS:-true} OCEAN_SECTIONS=${OCEAN_S
 # Model year to stop at. The control passed year 98 in run 50 and keeps going alongside the ensemble (Spartan used 1000).
 export STOP_YEARS=${STOP_YEARS:-1000}
 OUT=$OUTPUT_ROOT/$RUN_NAME; mkdir -p $NOTES_DIR $OUT
+# The chain: each job queues the next one as soon as it starts (it waits in the queue while this one runs).
+# To stop the chain, create $OUT/STOP_CHAIN: a job that finds it exits at once without running or queueing.
+# A run that fails within its first hour also creates STOP_CHAIN, so a broken setup does not repeat for days.
+# No successor is queued after the ensemble's Gadi deadline ($SC/outputs/IAF_logs/SU_DEADLINE).
+if [ -e $OUT/STOP_CHAIN ]; then echo "$(date) STOP_CHAIN found; not running" >> $OUT/chain.log; exit 0; fi
+deadline=$(cat $SC/outputs/IAF_logs/SU_DEADLINE 2>/dev/null)
+if [ -z "$deadline" ] || [ $(date +%s) -lt $(date -d "$deadline" +%s) ]; then
+    next=$(qsub -W depend=afterany:$PBS_JOBID $GD/jobs/control_seg.pbs)
+    echo "$(date) job $PBS_JOBID started; queued successor $next" >> $OUT/chain.log
+fi
 start=$(date +%s)
 wall=$(qstat -f $PBS_JOBID | sed -n 's/.*Resource_List.walltime = //p'); IFS=: read h m s <<< "$wall"
 export JOB_END=$(( start + 10#$h*3600 + 10#$m*60 + 10#$s ))
@@ -47,4 +57,9 @@ state = build_simulation(GPU(), parse(Int, ARGS[1]); add_outputs=true)
 run_segment!(state; pickup=true, Δt=45minutes, stop_time=parse(Int, ENV["STOP_YEARS"])*365days,
              wall_time_limit=parse(Int, ENV["JOB_END"]) - time() - 20*60)
 ' $run_id 2>&1 | tee -a $LOG
-echo "$(date) control run $run_id ended (exit ${PIPESTATUS[0]})" | tee -a $LOG
+status=${PIPESTATUS[0]}
+echo "$(date) control run $run_id ended (exit $status)" | tee -a $LOG
+if [ $status -ne 0 ] && [ $(( $(date +%s) - start )) -lt 3600 ]; then
+    touch $OUT/STOP_CHAIN
+    echo "$(date) run $run_id failed after $(( $(date +%s) - start )) s; created STOP_CHAIN" >> $OUT/chain.log
+fi
