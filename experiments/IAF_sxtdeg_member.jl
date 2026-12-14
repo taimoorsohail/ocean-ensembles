@@ -29,6 +29,9 @@ let root = get(ENV, "OUTPUT_ROOT", "/data/gpfs/projects/punim2499/taimoor/gadi-e
     # The same for the straits, hydrographic lines and heat transport (ocean_sections.jl): OCEAN_SECTIONS_ON
     section_flags = (joinpath(root, "IAF_logs", "OCEAN_SECTIONS_ON"), joinpath(root, member, "OCEAN_SECTIONS_ON"))
     haskey(ENV, "OCEAN_SECTIONS") || (ENV["OCEAN_SECTIONS"] = string(any(isfile, section_flags)))
+    # And the deeper 5-day output (T, S, u, v at 1500, 2000, 3000 m and the bottom layer): DEEP_OUTPUT_ON
+    deep_flags = (joinpath(root, "IAF_logs", "DEEP_OUTPUT_ON"), joinpath(root, member, "DEEP_OUTPUT_ON"))
+    haskey(ENV, "DEEP_OUTPUT") || (ENV["DEEP_OUTPUT"] = string(any(isfile, deep_flags)))
 end
 include(joinpath(@__DIR__, "RYF_sxtdeg_serial.jl"))
 

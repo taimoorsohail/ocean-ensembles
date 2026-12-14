@@ -121,7 +121,8 @@ newest_checkpoint() { ls -t $SC/outputs/$1/*_checkpoint_iteration*.jld2 2>/dev/n
 # model years, then gets a DONE file. 32 time steps of 45 minutes make one model day.
 CONTROL_STOP_YEARS=${CONTROL_STOP_YEARS:-159}
 run_control() {   # run_control <run_id>: one control segment on the visible GPU
-    RUN_NAME=RYF_control NOTES_DIR=$SC/notes/RYF_control LATITUDE_TRANSPORTS=true OCEAN_SECTIONS=true \
+    local deep=false; [ -e $SC/outputs/RYF_control/DEEP_OUTPUT_ON ] && deep=true    # deeper 5-day output, switched by a file
+    RUN_NAME=RYF_control NOTES_DIR=$SC/notes/RYF_control LATITUDE_TRANSPORTS=true OCEAN_SECTIONS=true DEEP_OUTPUT=$deep \
     STOP_YEARS=$CONTROL_STOP_YEARS julia --project -e '
 include(joinpath(ENV["GD"], "gadi-ensembles", "experiments", "RYF_sxtdeg_serial.jl"))
 state = build_simulation(GPU(), parse(Int, ARGS[1]); add_outputs=true)

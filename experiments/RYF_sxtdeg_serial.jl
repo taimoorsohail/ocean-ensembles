@@ -160,6 +160,10 @@ const Ny = Integer(180 * 6)
 const Nz = Integer(75)
 const depth = -5500.0
 output_depths = [0, -30, -100, -200, -500, -1000]   # discussion #103 item 1
+# Deeper output (on when DEEP_OUTPUT=true): T, S, u and v at these depths and in the bottom layer of each column,
+# for eddy energy below 1000 m (added 2026-12-14). About 14% more 5-day output per depth group.
+const deep_output_on = get(ENV, "DEEP_OUTPUT", "false") == "true"
+deep_output_depths = [-1500, -2000, -3000]
 
 checkpoint_interval = TimeInterval(5days)
 checkpoint_archive_stride = 36            # every 36th checkpoint (180 model days) is kept in Mediaflux
@@ -968,6 +972,19 @@ end
 
 @inline unit_valueᶜᶜᶜ(i, j, k, grid) = one(grid)
 
+# Value of field c in the deepest water cell of column (i, j) at horizontal location (ℓx, ℓy); 0 where there is no water.
+# Level k = 1 is the bottom of the grid, so the first wet level counting upwards is the bottom layer.
+@inline function bottom_layer_valueᵃᵃᵃ(i, j, k, grid, c, ℓx, ℓy)
+    value = zero(grid)
+    found = false
+    for kk in 1:size(grid, 3)
+        wet = !peripheral_node(i, j, kk, grid, ℓx, ℓy, Center())   # velocities: the deepest open face, not a wall face
+        value = ifelse(!found & wet, @inbounds(c[i, j, kk]), value)
+        found = found | wet
+    end
+    return value
+end
+
 function slice_output_specs(grid)
     specs = []
 
@@ -1007,6 +1024,21 @@ function add_run_output_writers!(simulation, ocean, grid, run_id; forcing=:RYF)
             push!(slice_names, Symbol(name, "_", lpad(string(abs(output_depth)), 4, '0'), "m"))
             push!(slice_fields, view(c, :, :, spec.ind_pln))
         end
+    end
+    if deep_output_on
+        u, v = ocean.model.velocities.u, ocean.model.velocities.v
+        for output_depth in deep_output_depths
+            _, k = findmin(abs.(grid.z.cᵃᵃᶜ[1:Nz] .- output_depth))
+            for (name, c) in pairs((; T, S, u, v))
+                push!(slice_names, Symbol(name, "_", lpad(string(abs(output_depth)), 4, '0'), "m"))
+                push!(slice_fields, view(c, :, :, k))
+            end
+        end
+        for (name, c, ℓx, ℓy) in ((:T, T, Center(), Center()), (:S, S, Center(), Center()), (:u, u, Face(), Center()), (:v, v, Center(), Face()))
+            push!(slice_names, Symbol(name, "_bottom"))
+            push!(slice_fields, Field(KernelFunctionOperation{typeof(ℓx), typeof(ℓy), Nothing}(bottom_layer_valueᵃᵃᵃ, grid, c, ℓx, ℓy)))
+        end
+        @info "Deep output on: T, S, u, v at $(deep_output_depths) m and in the bottom layer"
     end
     slice_outputs = NamedTuple{Tuple(slice_names)}(Tuple(slice_fields))
 
