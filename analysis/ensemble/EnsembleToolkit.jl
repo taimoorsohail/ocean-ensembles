@@ -433,6 +433,12 @@ function preview!(root; members, start = -Inf)
     used = Float64[]
     for t in sort(unique(first.(keys(pending))))
         t >= start || continue
+        # Read only the member lists first: a date that holds other members too is skipped without loading its maps
+        listed = String[]
+        for cohort in COHORTS, f in get(pending, (t, cohort), String[])
+            append!(listed, jldopen(fh -> fh["members"], f))
+        end
+        sort(unique(listed)) == wanted || continue
         by_cohort = Dict{Symbol, Any}()
         for cohort in COHORTS
             files = get(pending, (t, cohort), String[])

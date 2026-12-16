@@ -615,53 +615,57 @@ function aabw_kiss(fh, r, lat)
     return -minimum(ψ[:, dense]) / 1e6
 end
 
-"σ₂ transport (latitude × bin, global) south of 50° S averaged over each model year and over the whole record"
-function ne_sigma_south_means()
-    years = Dict{Int, Tuple{Matrix{Float64}, Float64}}(); total = nothing; w = 0.0; lat = nothing; edges = nothing
+"σ₂ transport (latitude × bin, global) south of 50° S: 5-day records (time, seconds, matrix), in time order"
+function ne_sigma_south_records()
+    recs = Tuple{Float64, Float64, Matrix{Float64}}[]; edges = nothing
     for f in LT_FILES
         jldopen(joinpath(ROOT, "outputs", "RYF_control", f)) do fh
             lat = fh["latitudes"]; edges = fh["sigma2_edges"]
-            south = lat .<= -50
             for k in keys(fh["records"])
-                r = "records/$k"; s = fh["$r/density_seconds"]; s > 0 || continue
-                A = s .* Float64.(fh["$r/psi_sigma2"][south, :, 1])
-                y = floor(Int, (fh["$r/time"] - s / 2) / YR)
-                acc, sec = get(years, y, (zeros(size(A)), 0.0)); years[y] = (acc .+ A, sec + s)
-                total = something(total, zeros(size(A))) .+ A; w += s
+                r = "records/$k"; s = fh["$r/density_seconds"]; s > 4.5 * 86400 || continue
+                push!(recs, (fh["$r/time"], s, Float64.(fh["$r/psi_sigma2"][lat .<= -50, :, 1])))
             end
         end
     end
-    return years, total ./ w, w, edges
+    sort!(recs; by = first)
+    return recs, edges
 end
 aabw_of(T, edges) = (ψ = cumsum(T; dims=2)[:, 1:length(edges)]; -minimum(ψ[:, edges .>= 36.0]) / 1e6)
+time_mean(recs) = sum(r[2] .* r[3] for r in recs) ./ sum(r[2] for r in recs)
 
 function fig_aabw()
-    years, mean_T, seconds, edges = ne_sigma_south_means()
-    t, a = overturning_records(aabw_kiss)
-    fig = Figure(size=(1400, 650), fontsize=15)
-    ax = Axis(fig[1, 1]; title="Abyssal overturning: −min ψ(σ₂) south of 50° S, σ₂ ≥ 36.0 (1036 kg m⁻³), Kiss et al. (2020)",
-              xlabel="model year (NumericalEarth); ACCESS-OM2-01 years 2170–2179 drawn over the same span", ylabel="Sv")
-    lines!(ax, t ./ YR, a; color=(C_NE, 0.25), linewidth=1, label="NumericalEarth, each 5-day ψ (inflated by eddy noise)")
-    for (y, (T, sec)) in sort(collect(years); by = first)
-        v = aabw_of(T ./ sec, edges)
-        lines!(ax, [y, y + 1], [v, v]; color=C_NE, linewidth=4)
-        text!(ax, y + 0.5, v; text=@sprintf("%.1f (%.0f%% of the year)", v, 100 * sec / YR), align=(:center, :bottom), fontsize=12, color=C_NE)
-    end
-    whole = aabw_of(mean_T, edges)
-    hlines!(ax, whole; color=C_NE, linestyle=:dash, linewidth=2, label=@sprintf("NumericalEarth, ψ averaged over %.1f years: %.1f Sv", seconds / YR, whole))
+    recs, edges = ne_sigma_south_records()
+    # 30-day means (6 records), then −min of each
+    blocks = [recs[n:min(n + 5, end)] for n in 1:6:length(recs) if length(recs) - n >= 5]
+    tb = [mean(first.(b)) for b in blocks] ./ YR
+    ab = [aabw_of(time_mean(b), edges) for b in blocks]
+    whole = aabw_of(time_mean(recs), edges)
+    years = (recs[end][1] - recs[1][1] + recs[1][2]) / YR
+
+    fig = Figure(size=(1600, 650), fontsize=15)
+    Label(fig[0, 1:2], "Abyssal overturning as in Kiss et al. (2020): −min of ψ(σ₂) over latitudes south of 50° S and σ₂ ≥ 36.0 (1036 kg m⁻³)", fontsize=17)
+    ax = Axis(fig[1, 1]; title="NumericalEarth ⅙° RYF control", xlabel="model year", ylabel="Sv")
+    scatterlines!(ax, tb, ab; color=C_NE, markersize=7, linewidth=2, label="from each 30-day-mean ψ")
+    hlines!(ax, whole; color=C_NE, linestyle=:dash, linewidth=2, label=@sprintf("from ψ averaged over all %.1f years: %.1f Sv", years, whole))
+    axislegend(ax; position=:lt, framevisible=false, labelsize=12)
+    ylims!(ax, 0, nothing)
+
+    axb = Axis(fig[1, 2]; title="Time-mean ψ", ylabel="Sv", xticks=([1, 2], ["NumericalEarth ⅙°\n($(round(years, digits=1)) years)", "ACCESS-OM2-01\n(2170–2179)"]))
+    barplot!(axb, [1], [whole]; color=C_NE, width=0.6)
     om2 = joinpath(OBS, "cache", "om2_aabw_kiss.csv")
     if isfile(om2)
         rows = [split(l, ",") for l in readlines(om2)[2:end]]
-        yearly = [(parse(Int, r[1]), parse(Float64, r[2])) for r in rows if r[1] != "0"]
+        yearly = [parse(Float64, r[2]) for r in rows if r[1] != "0"]
         mean10 = only(parse(Float64, r[2]) for r in rows if r[1] == "0")
-        x0 = floor(t[1] / YR)
-        scatter!(ax, x0 .+ range(0, (t[end] - t[1]) / YR; length=length(yearly)), last.(yearly); color=C_OM2, markersize=10,
-                 label=@sprintf("ACCESS-OM2-01 RYF9091, annual means 2170–2179 (%.1f–%.1f Sv)", extrema(last.(yearly))...))
-        hlines!(ax, mean10; color=C_OM2, linestyle=:dash, linewidth=2, label=@sprintf("ACCESS-OM2-01, ψ averaged over 2170–2179: %.1f Sv", mean10))
+        barplot!(axb, [2], [mean10]; color=C_OM2, width=0.6)
+        rangebars!(axb, [2], [minimum(yearly)], [maximum(yearly)]; color=:black, whiskerwidth=12, linewidth=2)
+        text!(axb, 2, maximum(yearly) + 0.5; text=@sprintf("%.1f (annual %.1f–%.1f)", mean10, extrema(yearly)...), align=(:center, :bottom), fontsize=12)
     end
-    axislegend(ax; position=:lt, framevisible=false, labelsize=11)
-    footer!(fig, "Thick bars: ψ averaged over each NumericalEarth model year (coverage in brackets). ψ: the transport across true latitude circles sorted by σ₂ every step (latitude_transports.jl); " *
-                 "ACCESS-OM2-01: ty_trans_rho (pot. density ref. 2000 dbar), monthly means. Observational estimates of the abyssal cell: 20–50 Sv, poorly constrained.")
+    text!(axb, 1, whole; text=@sprintf("%.1f", whole), align=(:center, :bottom), fontsize=12)
+    ylims!(axb, 0, 30); xlims!(axb, 0.4, 2.6)
+    colsize!(fig.layout, 2, Relative(0.3))
+    footer!(fig, "The minimum is taken after averaging ψ in time (short means pick out eddy noise, so their minima are larger).\n" *
+                 "ACCESS-OM2-01: ty_trans_rho; bar = 10-year mean ψ, whisker = range of the ten annual-mean values.")
     save_out("09_aabw.png", fig)
 end
 
